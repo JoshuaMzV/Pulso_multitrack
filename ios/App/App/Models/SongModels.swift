@@ -193,6 +193,8 @@ struct SongItem: Identifiable, Hashable, Codable {
     var downloadUrl: String?
     var folderId: String?
     var transition: TransitionMode = .stop
+    /// Tono al que se transpone la canción (nil = original). Compartido con la versión web vía setlists.
+    var transposeKey: String? = nil
 
     /// Nombre de la carpeta en disco para almacenar los stems
     var folderName: String {
@@ -268,7 +270,7 @@ struct SongItem: Identifiable, Hashable, Codable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, artist, bpm, key, signature, timeSignature, durationSeconds, stems, backendStems, sections, coverUrl, cover, downloadUrl, folderId, transition
+        case id, title, artist, bpm, key, signature, timeSignature, durationSeconds, stems, backendStems, sections, coverUrl, cover, downloadUrl, folderId, transition, transposeKey
     }
 
     init(from decoder: Decoder) throws {
@@ -295,6 +297,7 @@ struct SongItem: Identifiable, Hashable, Codable {
         self.downloadUrl = try? container.decode(String.self, forKey: .downloadUrl)
         self.folderId = try? container.decode(String.self, forKey: .folderId)
         self.transition = (try? container.decode(TransitionMode.self, forKey: .transition)) ?? .stop
+        self.transposeKey = try? container.decode(String.self, forKey: .transposeKey)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -312,6 +315,45 @@ struct SongItem: Identifiable, Hashable, Codable {
         try container.encodeIfPresent(downloadUrl, forKey: .downloadUrl)
         try container.encodeIfPresent(folderId, forKey: .folderId)
         try container.encode(transition, forKey: .transition)
+        try container.encodeIfPresent(transposeKey, forKey: .transposeKey)
+    }
+}
+
+/// Utilidades de tonalidad compartidas por transposición y pads (mismo criterio que la web)
+enum MusicalKey {
+    static let noteNames = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "Bb", "B"]
+
+    /// Índice 0–11 de la nota raíz de una tonalidad ("F#m", "Bb", "Eb", "D♯")
+    static func noteIndex(_ key: String) -> Int? {
+        let trimmed = key.trimmingCharacters(in: .whitespaces)
+        guard let letter = trimmed.first?.uppercased() else { return nil }
+        let base: [String: Int] = ["C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11]
+        guard var idx = base[letter] else { return nil }
+        let rest = trimmed.dropFirst()
+        if let accidental = rest.first {
+            if accidental == "#" || accidental == "♯" { idx += 1 }
+            if accidental == "b" || accidental == "♭" { idx -= 1 }
+        }
+        return (idx + 12) % 12
+    }
+
+    /// Nota raíz normalizada para mostrar ("Ebm" → "D#", "A#" → "Bb")
+    static func root(of key: String) -> String {
+        guard let idx = noteIndex(key) else { return key }
+        return noteNames[idx]
+    }
+
+    static func isMinor(_ key: String) -> Bool {
+        let lower = key.lowercased()
+        return lower.hasSuffix("m") || lower.contains("min")
+    }
+
+    /// Semitonos de `original` a `target` por el camino más corto (−5…+6), igual que la web
+    static func offset(from original: String, to target: String) -> Int {
+        guard let o = noteIndex(original), let t = noteIndex(target) else { return 0 }
+        var offset = (t - o + 12) % 12
+        if offset > 6 { offset -= 12 }
+        return offset
     }
 }
 

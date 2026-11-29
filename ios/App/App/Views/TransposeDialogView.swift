@@ -33,24 +33,46 @@ struct TransposeDialogView: View {
                     }
                 }
 
+                // Resumen: original → sonando (semitonos)
+                HStack(spacing: 6) {
+                    Text("ORIGINAL \(vm.originalRootKey)")
+                        .foregroundColor(PulsoTheme.textDim)
+                    if vm.isTransposed {
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundColor(PulsoTheme.textDim)
+                        Text("SONANDO \(vm.soundingRootKey) (\(vm.transposeSemitones > 0 ? "+" : "")\(vm.transposeSemitones))")
+                            .foregroundColor(PulsoTheme.amber)
+                    }
+                    Spacer()
+                }
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
                     ForEach(notes, id: \.self) { note in
-                        let isSel = vm.currentSong.key == note
+                        let isSel = vm.soundingRootKey == note
+                        let isOriginal = vm.originalRootKey == note
+                        let offset = MusicalKey.offset(from: vm.currentSong.key, to: note)
                         Button(action: {
-                            vm.setSongKey(note)
+                            vm.selectTransposeKey(note)
                             isPresented = false
                         }) {
-                            Text(note)
-                                .font(.system(size: 15, weight: .bold, design: .monospaced))
-                                .foregroundColor(isSel ? Color(hex: 0x111111) : PulsoTheme.textLight)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(isSel ? PulsoTheme.amber : PulsoTheme.panel)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: PulsoTheme.radSm)
-                                        .stroke(isSel ? PulsoTheme.amber : PulsoTheme.border, lineWidth: 1)
-                                )
-                                .cornerRadius(PulsoTheme.radSm)
+                            VStack(spacing: 2) {
+                                Text(note)
+                                    .font(.system(size: 15, weight: .bold, design: .monospaced))
+                                Text(isOriginal ? "ORIGINAL" : "\(offset > 0 ? "+" : "")\(offset)")
+                                    .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                                    .opacity(isOriginal ? 1 : 0.6)
+                            }
+                            .foregroundColor(isSel ? Color(hex: 0x111111) : (isOriginal ? PulsoTheme.amber : PulsoTheme.textLight))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(isSel ? PulsoTheme.amber : PulsoTheme.panel)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: PulsoTheme.radSm)
+                                    .stroke(isSel || isOriginal ? PulsoTheme.amber : PulsoTheme.border, lineWidth: isOriginal && !isSel ? 1.5 : 1)
+                            )
+                            .cornerRadius(PulsoTheme.radSm)
                         }
                     }
                 }

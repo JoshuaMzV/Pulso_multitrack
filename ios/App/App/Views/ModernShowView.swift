@@ -134,16 +134,31 @@ struct ModernShowView: View {
                     VStack(alignment: .trailing, spacing: 8) {
                         // Key Button (.mo-hc-key)
                         Button(action: { vm.showingTransposeDialog = true }) {
-                            Text(vm.currentSong.key)
+                            Text(vm.displayKey)
                                 .font(.system(size: 16, weight: .bold, design: .monospaced))
+                                .minimumScaleFactor(0.7)
+                                .lineLimit(1)
                                 .foregroundColor(PulsoTheme.amber)
-                                .frame(width: 36, height: 36)
-                                .background(Color.black.opacity(0.5))
+                                .frame(minWidth: 36, minHeight: 36)
+                                .padding(.horizontal, vm.displayKey.count > 2 ? 4 : 0)
+                                .background(vm.isTransposed ? PulsoTheme.amber.opacity(0.18) : Color.black.opacity(0.5))
                                 .overlay(
                                     RoundedRectangle(cornerRadius: PulsoTheme.radSm)
-                                        .stroke(PulsoTheme.border, lineWidth: 1)
+                                        .stroke(vm.isTransposed ? PulsoTheme.amber : PulsoTheme.border, lineWidth: 1)
                                 )
                                 .cornerRadius(PulsoTheme.radSm)
+                                // Semitonos aplicados (p. ej. +2) en la esquina
+                                .overlay(alignment: .topTrailing) {
+                                    if vm.isTransposed {
+                                        Text("\(vm.transposeSemitones > 0 ? "+" : "")\(vm.transposeSemitones)")
+                                            .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                                            .foregroundColor(Color(hex: 0x111111))
+                                            .padding(.horizontal, 3)
+                                            .background(PulsoTheme.amber)
+                                            .cornerRadius(3)
+                                            .offset(x: 6, y: -6)
+                                    }
+                                }
                         }
 
                         // Tempo (.mo-hc-tempo)
@@ -341,7 +356,7 @@ struct ModernShowView: View {
 
                 // Next Right (.mo-next-right)
                 HStack(spacing: 8) {
-                    Text(song.key)
+                    Text(song.transposeKey.map { MusicalKey.root(of: $0) + (MusicalKey.isMinor(song.key) ? "m" : "") } ?? song.key)
                         .font(.system(size: 12, weight: .bold, design: .monospaced))
                         .foregroundColor(PulsoTheme.amber)
                     Text("›")

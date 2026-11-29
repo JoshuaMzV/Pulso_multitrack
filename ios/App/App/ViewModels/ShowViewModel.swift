@@ -256,7 +256,7 @@ final class ShowViewModel: ObservableObject {
         musicalPosition.beatsPerBar = max(1, Int(loadedSong.timeSignature.split(separator: "/").first ?? "4") ?? 4)
         self.currentSong = loadedSong
         self.stems = loadedSong.stems
-        self.padKey = loadedSong.key
+        self.padKey = loadedSong.transposeKey.map(MusicalKey.root(of:)) ?? MusicalKey.root(of: loadedSong.key)
         self.currentSeconds = 0.0
         stopPositionTimer()
         musicalPosition.update(0)
@@ -273,6 +273,8 @@ final class ShowViewModel: ObservableObject {
 
         // Cargar pistas en el motor nativo multitrack (la precarga se pausa y se reanuda al terminar)
         prewarmTask?.cancel()
+        // El tono guardado de la canción se aplica cuando el motor termina de cargarla
+        MultitrackAudioEngine.shared.setTranspose(semitones: transposeSemitones)
         MultitrackAudioEngine.shared.loadSongTracks(
             folderName: loadedSong.folderName,
             stems: loadedSong.stems,
@@ -485,9 +487,37 @@ final class ShowViewModel: ObservableObject {
         showSubmode = (showSubmode == .stage) ? .mixer : .stage
     }
 
-    func setSongKey(_ newKey: String) {
-        currentSong.key = newKey
-        padKey = newKey
+    // MARK: - Transposición
+
+    /// Nota raíz original de la canción activa
+    var originalRootKey: String { MusicalKey.root(of: currentSong.key) }
+
+    /// Nota raíz que está sonando (transpuesta u original)
+    var soundingRootKey: String { currentSong.transposeKey.map(MusicalKey.root(of:)) ?? originalRootKey }
+
+    /// Tonalidad para mostrar en badges, conservando el modo menor de la original ("Em" → "F#m")
+    var displayKey: String {
+        guard currentSong.transposeKey != nil else { return currentSong.key }
+        return soundingRootKey + (MusicalKey.isMinor(currentSong.key) ? "m" : "")
+    }
+
+    var isTransposed: Bool { currentSong.transposeKey != nil }
+
+    var transposeSemitones: Int {
+        guard let target = currentSong.transposeKey else { return 0 }
+        return MusicalKey.offset(from: currentSong.key, to: target)
+    }
+
+    /// Transpone la canción activa a `note` sin cambiar el tempo. Elegir la nota original quita la transposición.
+    func selectTransposeKey(_ note: String) {
+        let isOriginal = MusicalKey.noteIndex(note) == MusicalKey.noteIndex(currentSong.key)
+        let target: String? = isOriginal ? nil : MusicalKey.root(of: note)
+        currentSong.transposeKey = target
+        if let idx = setlist.songs.firstIndex(where: { $0.id == currentSong.id }) {
+            setlist.songs[idx].transposeKey = target
+        }
+        padKey = soundingRootKey
+        MultitrackAudioEngine.shared.setTranspose(semitones: transposeSemitones)
     }
 
     // MARK: - Mixer Actions

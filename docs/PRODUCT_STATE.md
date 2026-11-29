@@ -14,6 +14,7 @@ Actualizado: 2026-11-03.
 - Pads continuos actuales sintetizados, selección manual de nota y seguimiento de canción.
 - Servidor local con autenticación SQLite, grupos, catálogo, importación ZIP/FLAC y setlists.
 - Proyecto Capacitor para Android/iOS. Desarrollo y comprobaciones web en PC.
+- iOS nativo (SwiftUI + AVAudioEngine): motor multitrack sample-locked con caché PCM `.caf`, descargas en cola desde el servidor, precarga en segundo plano y transposición en tiempo real con Apple NewTimePitch (tempo conservado; click, guía y batería excluidos; latencia compensada adelantando el bus melódico). El tono se guarda como `transposeKey`, igual que en la web. Calidad y consumo de CPU de la transposición pendientes de validar de oído en iPad con iOS 16.
 
 ## Pendiente o propuesta
 

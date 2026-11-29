@@ -133,7 +133,7 @@ struct EditionView: View {
 
                                     Spacer()
 
-                                    Text(song.key)
+                                    Text(song.transposeKey.map { MusicalKey.root(of: $0) + (MusicalKey.isMinor(song.key) ? "m" : "") } ?? song.key)
                                         .font(.system(size: 10, weight: .bold, design: .monospaced))
                                         .foregroundColor(isActive ? PulsoTheme.amber : PulsoTheme.textDim)
                                         .padding(.horizontal, 5)
@@ -271,15 +271,16 @@ struct EditionView: View {
 
                     // Song Key Button in Edition view
                     Button(action: { vm.showingTransposeDialog = true }) {
-                        Text(vm.currentSong.key)
+                        // Transpuesta: "E → F#"; original: solo la tonalidad
+                        Text(vm.isTransposed ? "\(vm.currentSong.key) → \(vm.displayKey)" : vm.currentSong.key)
                             .font(.system(size: 11, weight: .bold, design: .monospaced))
                             .foregroundColor(PulsoTheme.amber)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
-                            .background(Color.black.opacity(0.6))
+                            .background(vm.isTransposed ? PulsoTheme.amber.opacity(0.18) : Color.black.opacity(0.6))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 4)
-                                    .stroke(PulsoTheme.line2, lineWidth: 1)
+                                    .stroke(vm.isTransposed ? PulsoTheme.amber : PulsoTheme.line2, lineWidth: 1)
                             )
                             .cornerRadius(4)
                     }
