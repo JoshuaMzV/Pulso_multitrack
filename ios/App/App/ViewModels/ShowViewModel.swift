@@ -275,6 +275,7 @@ final class ShowViewModel: ObservableObject {
         prewarmTask?.cancel()
         // El tono guardado de la canción se aplica cuando el motor termina de cargarla
         MultitrackAudioEngine.shared.setTranspose(semitones: transposeSemitones)
+        syncLoopRegion()
         MultitrackAudioEngine.shared.loadSongTracks(
             folderName: loadedSong.folderName,
             stems: loadedSong.stems,
@@ -476,11 +477,25 @@ final class ShowViewModel: ObservableObject {
         if MultitrackAudioEngine.shared.hasLoadedTracks {
             MultitrackAudioEngine.shared.seek(to: clamped)
         }
+        syncLoopRegion()
         objectWillChange.send()
     }
 
     func toggleLoop() {
         loopSection.toggle()
+        syncLoopRegion()
+    }
+
+    /// Con el loop activo, el motor repite la sección actual a nivel de muestra (sin temporizador ni seek)
+    private func syncLoopRegion() {
+        guard loopSection, currentSong.sections.indices.contains(activeSectionIndex) else {
+            MultitrackAudioEngine.shared.setLoop(start: nil, end: nil)
+            return
+        }
+        let sec = currentSong.sections[activeSectionIndex]
+        let start = Double(sec.startBar - 1) * barDuration
+        let end = min(currentSong.durationSeconds, Double(sec.startBar - 1 + sec.lengthBars) * barDuration)
+        MultitrackAudioEngine.shared.setLoop(start: start, end: end)
     }
 
     func toggleShowMixer() {
@@ -1041,7 +1056,9 @@ final class ShowViewModel: ObservableObject {
                 if activeSectionIndex != idx {
                     activeSectionIndex = idx
                 }
-                if loopSection && newBar >= (sec.startBar + sec.lengthBars) {
+                // Sin pistas cargadas no hay loop del motor: respaldo con salto por temporizador
+                if loopSection && newBar >= (sec.startBar + sec.lengthBars)
+                    && !MultitrackAudioEngine.shared.hasLoadedTracks {
                     jumpToSection(index: idx)
                 }
                 break

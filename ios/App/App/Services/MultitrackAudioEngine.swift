@@ -45,10 +45,16 @@ final class MultitrackAudioEngine: ObservableObject {
     private var stemMixState: [String: (gainDb: Float, muted: Bool, solo: Bool)] = [:]
     private var masterDbValue: Float = 0.0
 
-    // Transposición: bus compartido entre canciones (se crea al primer uso)
-    private lazy var pitchBus: PitchShiftBus? = PitchShiftBus()
+    // Transposición: nodo melódico → AVAudioUnitTimePitch → mezclador (unidad compartida entre canciones)
+    private let timePitch = AVAudioUnitTimePitch()
+    private var pitchSourceNode: AVAudioSourceNode?
+    private lazy var pitchLatencyFrames: Int64 = PitchLatencyCalibrator.measure()
     private var transposeSemitones: Int = 0
     private var pitchedMask: [Bool] = []
+    private var pitchWasActive = false
+
+    // Loop exacto pendiente (se reaplica al cargar una canción nueva)
+    private var loopRegion: (start: Double, end: Double)?
 
     @Published var isPlaying: Bool = false
     @Published var hasLoadedTracks: Bool = false
@@ -96,6 +102,22 @@ final class MultitrackAudioEngine: ObservableObject {
         }
     }
 
+    /// Versión de la caché PCM: subirla obliga a reconvertir cuando cambia la forma de convertir
+    /// (v2: conversión sin latencia explícita y stems mono duplicados en estéreo).
+    nonisolated static let pcmCacheDirName = ".pulso_pcm_v2"
+    private nonisolated static let legacyPcmCacheDirNames = [".pulso_pcm"]
+
+    /// Carpeta de caché PCM de una canción; borra las cachés de versiones anteriores para no duplicar espacio
+    nonisolated static func pcmCacheDirectory(for songDir: URL) -> URL {
+        for legacy in legacyPcmCacheDirNames {
+            let old = songDir.appendingPathComponent(legacy)
+            if FileManager.default.fileExists(atPath: old.path) {
+                try? FileManager.default.removeItem(at: old)
+            }
+        }
+        return songDir.appendingPathComponent(pcmCacheDirName)
+    }
+
     /// Conversión PCM protegida por el candado del archivo destino
     nonisolated static func convertGated(sourceURL: URL, cafURL: URL, peaksURL: URL) async -> [Float] {
         let key = cafURL.standardizedFileURL.path
@@ -111,7 +133,7 @@ final class MultitrackAudioEngine: ObservableObject {
     nonisolated static func prewarmSongCache(folderName: String, stems: [StemItem]) async {
         guard let songDir = resolveSongDirectory(folderName: folderName) else { return }
         guard var remaining = try? FileManager.default.contentsOfDirectory(atPath: songDir.path) else { return }
-        let pcmDir = songDir.appendingPathComponent(".pulso_pcm")
+        let pcmDir = Self.pcmCacheDirectory(for: songDir)
         try? FileManager.default.createDirectory(at: pcmDir, withIntermediateDirectories: true)
 
         for stem in stems {
@@ -168,7 +190,7 @@ final class MultitrackAudioEngine: ObservableObject {
         self.stemIds = resolvedStemIds
         self.stemIndexById = Dictionary(uniqueKeysWithValues: resolvedStemIds.enumerated().map { ($0.element, $0.offset) })
 
-        let pcmDir = songDir.appendingPathComponent(".pulso_pcm")
+        let pcmDir = Self.pcmCacheDirectory(for: songDir)
         try? FileManager.default.createDirectory(at: pcmDir, withIntermediateDirectories: true)
         self.preparingProgress = 0
         self.isPreparingAudio = true
@@ -222,6 +244,16 @@ final class MultitrackAudioEngine: ObservableObject {
                 }
             }
 
+            // Diagnóstico de alineación: en una exportación multitrack todos los stems suelen medir igual.
+            // Un stem más largo que la mayoría suele traer frames de cebado al inicio (p. ej. MP3 sin datos gapless).
+            let lengths = openFiles.map { $0.length }
+            if let typical = lengths.sorted().dropFirst(lengths.count / 2).first {
+                for (idx, af) in openFiles.enumerated() where abs(af.length - typical) > 256 {
+                    let diffMs = Double(af.length - typical) / Self.sampleRate * 1000
+                    print("[PULSO PCM] Aviso: \(loadedStems[idx].label) mide \(af.length) frames (\(String(format: "%+.1f", diffMs)) ms frente a la mayoría)")
+                }
+            }
+
             guard !openFiles.isEmpty, maxFrames > 0 else {
                 await MainActor.run { [weak self] in
                     guard let self = self, self.loadRevision == revision else { return }
@@ -264,8 +296,7 @@ final class MultitrackAudioEngine: ObservableObject {
 
         // Transposición: click, guía y batería quedan fuera del bus de tono
         pitchedMask = stems.map { !Self.isTransposeExcluded($0) }
-        newDeck.bindPitchBus(pitchBus)
-        applyTranspose()
+        newDeck.setPitchLatency(pitchLatencyFrames)
 
         guard let format = AVAudioFormat(standardFormatWithSampleRate: Self.sampleRate, channels: 2) else {
             self.isPreparingAudio = false
@@ -275,10 +306,25 @@ final class MultitrackAudioEngine: ObservableObject {
         let node = AVAudioSourceNode(format: format) { _, _, frameCount, audioBufferList -> OSStatus in
             return newDeck.render(frameCount: frameCount, audioBufferList: audioBufferList)
         }
+        let pitchNode = AVAudioSourceNode(format: format) { _, _, frameCount, audioBufferList -> OSStatus in
+            return newDeck.renderPitched(frameCount: frameCount, audioBufferList: audioBufferList)
+        }
 
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode, format: format)
         self.sourceNode = node
+
+        if timePitch.engine == nil {
+            engine.attach(timePitch)
+            engine.connect(timePitch, to: engine.mainMixerNode, format: format)
+        }
+        engine.attach(pitchNode)
+        engine.connect(pitchNode, to: timePitch, format: format)
+        self.pitchSourceNode = pitchNode
+
+        pitchWasActive = false
+        applyTranspose()
+        applyLoop()
 
         do {
             if !engine.isRunning {
@@ -304,9 +350,14 @@ final class MultitrackAudioEngine: ObservableObject {
             engine.detach(node)
             sourceNode = nil
         }
+        if let pitchNode = pitchSourceNode {
+            engine.disconnectNodeOutput(pitchNode)
+            engine.detach(pitchNode)
+            pitchSourceNode = nil
+        }
+        timePitch.reset()
         deck?.shutdown()
         deck = nil
-        pitchBus?.provider = nil
     }
 
     // MARK: - Transposición
@@ -320,12 +371,39 @@ final class MultitrackAudioEngine: ObservableObject {
 
     private func applyTranspose() {
         guard let deck = deck else { return }
-        if transposeSemitones != 0, let bus = pitchBus {
-            bus.setSemitones(transposeSemitones)
-            deck.setPitch(active: true, mask: pitchedMask)
+        let active = transposeSemitones != 0
+        timePitch.pitch = Float(transposeSemitones * 100)
+        if active && !pitchWasActive {
+            // Limpiar lo que el TimePitch tenía en cola antes de empezar a alimentarlo
+            timePitch.bypass = false
+            timePitch.reset()
+        }
+        deck.setPitch(active: active, mask: pitchedMask)
+        if !active { timePitch.bypass = true }
+        pitchWasActive = active
+    }
+
+    // MARK: - Loop exacto
+
+    /// Define la región de loop en segundos (nil la quita). El deck vuelve al inicio a nivel de muestra.
+    func setLoop(start: Double?, end: Double?) {
+        if let s = start, let e = end, e > s {
+            loopRegion = (s, e)
         } else {
-            if transposeSemitones != 0 { print("[PULSO PITCH] Bus de tono no disponible; se reproduce en tono original") }
-            deck.setPitch(active: false, mask: pitchedMask)
+            loopRegion = nil
+        }
+        applyLoop()
+    }
+
+    private func applyLoop() {
+        guard let deck = deck else { return }
+        if let region = loopRegion {
+            deck.setLoop(
+                startFrame: Int64((region.start * Self.sampleRate).rounded()),
+                endFrame: Int64((region.end * Self.sampleRate).rounded())
+            )
+        } else {
+            deck.setLoop(startFrame: nil, endFrame: nil)
         }
     }
 
@@ -349,6 +427,7 @@ final class MultitrackAudioEngine: ObservableObject {
                 try engine.start()
             }
             let startFrame = AVAudioFramePosition(round(currentSeconds * Self.sampleRate))
+            if pitchWasActive { timePitch.reset() }
             deck.play(fromFrame: startFrame)
             self.isPlaying = true
             startEndCheckTimer()
@@ -381,6 +460,8 @@ final class MultitrackAudioEngine: ObservableObject {
         guard let deck = deck else { return }
 
         let targetFrame = AVAudioFramePosition(round(clamped * Self.sampleRate))
+        // Evitar que el TimePitch suelte la cola de la posición anterior tras el salto
+        if pitchWasActive { timePitch.reset() }
         if isPlaying {
             deck.play(fromFrame: targetFrame)
         } else {
@@ -516,6 +597,14 @@ final class MultitrackAudioEngine: ObservableObject {
               let converter = AVAudioConverter(from: inFormat, to: workFloatFormat) else {
             return []
         }
+        // Conversión sin latencia: el frame k de salida corresponde al instante k del original
+        // (evita que un stem con otra frecuencia de muestreo quede corrido respecto al resto)
+        converter.primeMethod = .normal
+        // Stem mono: duplicar en ambos canales en lugar de dejar el derecho en silencio
+        if inFormat.channelCount == 1 {
+            converter.channelMap = [0, 0]
+        }
+        print("[PULSO PCM] Convirtiendo \(sourceURL.lastPathComponent): \(Int(inFile.fileFormat.sampleRate)) Hz, \(inFormat.channelCount) canal(es), \(inFile.length) frames")
 
         let tmpURL = cafURL.appendingPathExtension("tmp")
         try? FileManager.default.removeItem(at: tmpURL)
@@ -640,200 +729,92 @@ final class MultitrackAudioEngine: ObservableObject {
 
 // MARK: - Transposición en tiempo real
 
-/// Bus de transposición que conserva el tempo (Apple NewTimePitch), procesado dentro del callback del deck.
-/// El deck le entrega la mezcla de stems melódicos mediante `provider`; la latencia del algoritmo se mide
-/// al crear el bus para alimentar la entrada adelantada y mantener el alineamiento con click/guía/batería.
-final class PitchShiftBus: @unchecked Sendable {
-    static let maxFrames = 4096
+/// Mide una sola vez la latencia real de AVAudioUnitTimePitch con un motor offline
+/// (fuente → TimePitch → salida), el mismo camino que usa el bus melódico en vivo.
+enum PitchLatencyCalibrator {
+    private final class Cursor { var position = 0 }
 
-    private let unit: AUAudioUnit
-    private let renderBlock: AURenderBlock
-    private var pullBlock: AURenderPullInputBlock?
-    private let pitchParam: AUParameter?
-    private let inL: UnsafeMutablePointer<Float>
-    private let inR: UnsafeMutablePointer<Float>
-    private let outL: UnsafeMutablePointer<Float>
-    private let outR: UnsafeMutablePointer<Float>
-    private let outList: UnsafeMutableAudioBufferListPointer
-    private var sampleTime: Double = 0
+    static func measure() -> Int64 {
+        let sr = MultitrackAudioEngine.sampleRate
+        guard let fmt = AVAudioFormat(standardFormatWithSampleRate: sr, channels: 2) else { return 0 }
 
-    /// Rellena `count` frames del bus a transponer (lo fija el deck; se invoca en el hilo de audio)
-    var provider: ((Int, UnsafeMutablePointer<Float>, UnsafeMutablePointer<Float>) -> Void)?
-    /// Latencia del algoritmo en frames (medida; si la medición falla, la reportada por la unidad)
-    private(set) var latencyFrames: Int64 = 0
-
-    init?() {
-        let desc = AudioComponentDescription(
-            componentType: kAudioUnitType_FormatConverter,
-            componentSubType: kAudioUnitSubType_NewTimePitch,
-            componentManufacturer: kAudioUnitManufacturer_Apple,
-            componentFlags: 0,
-            componentFlagsMask: 0
-        )
-        guard let fmt = AVAudioFormat(standardFormatWithSampleRate: MultitrackAudioEngine.sampleRate, channels: 2),
-              let au = try? AUAudioUnit(componentDescription: desc, options: []) else { return nil }
-        do {
-            try au.inputBusses[0].setFormat(fmt)
-            try au.outputBusses[0].setFormat(fmt)
-            au.maximumFramesToRender = AUAudioFrameCount(Self.maxFrames)
-            try au.allocateRenderResources()
-        } catch {
-            print("[PULSO PITCH] No se pudo preparar NewTimePitch: \(error)")
-            return nil
-        }
-
-        unit = au
-        renderBlock = au.renderBlock
-        pitchParam = au.parameterTree?.parameter(withAddress: AUParameterAddress(kNewTimePitchParam_Pitch))
-        inL = .allocate(capacity: Self.maxFrames)
-        inR = .allocate(capacity: Self.maxFrames)
-        outL = .allocate(capacity: Self.maxFrames)
-        outR = .allocate(capacity: Self.maxFrames)
-        inL.initialize(repeating: 0, count: Self.maxFrames)
-        inR.initialize(repeating: 0, count: Self.maxFrames)
-        outL.initialize(repeating: 0, count: Self.maxFrames)
-        outR.initialize(repeating: 0, count: Self.maxFrames)
-        outList = AudioBufferList.allocate(maximumBuffers: 2)
-
-        pullBlock = { [unowned(unsafe) self] _, _, frameCount, _, inputData in
-            let list = UnsafeMutableAudioBufferListPointer(inputData)
-            let n = Int(frameCount)
-            guard n <= Self.maxFrames, list.count >= 2 else { return kAudioUnitErr_TooManyFramesToProcess }
-            if list[0].mData == nil { list[0].mData = UnsafeMutableRawPointer(self.inL) }
-            if list[1].mData == nil { list[1].mData = UnsafeMutableRawPointer(self.inR) }
-            list[0].mDataByteSize = UInt32(n * MemoryLayout<Float>.size)
-            list[1].mDataByteSize = UInt32(n * MemoryLayout<Float>.size)
-            let l = list[0].mData!.assumingMemoryBound(to: Float.self)
-            let r = list[1].mData!.assumingMemoryBound(to: Float.self)
-            if let provide = self.provider {
-                provide(n, l, r)
-            } else {
-                vDSP_vclr(l, 1, vDSP_Length(n))
-                vDSP_vclr(r, 1, vDSP_Length(n))
-            }
-            return noErr
-        }
-
-        if pitchParam == nil {
-            print("[PULSO PITCH] Parámetro de tono no disponible en NewTimePitch")
-        }
-        latencyFrames = calibrateLatency(reportedSeconds: au.latency)
-        reset()
-        print("[PULSO PITCH] NewTimePitch listo, latencia \(latencyFrames) frames")
-    }
-
-    deinit {
-        unit.deallocateRenderResources()
-        inL.deallocate(); inR.deallocate(); outL.deallocate(); outR.deallocate()
-        free(outList.unsafeMutablePointer)
-    }
-
-    /// Cambia el tono en semitonos (seguro desde el hilo principal; la unidad suaviza el cambio)
-    func setSemitones(_ semitones: Int) {
-        pitchParam?.setValue(AUValue(semitones * 100), originator: nil)
-    }
-
-    /// Limpia el estado interno (al iniciar o saltar). Se llama desde el hilo de audio antes de procesar.
-    func reset() {
-        unit.reset()
-    }
-
-    /// Procesa `count` frames y los suma a la salida. Solo desde el hilo de audio.
-    func processAdding(count: Int, outL dstL: UnsafeMutablePointer<Float>, outR dstR: UnsafeMutablePointer<Float>?) {
-        guard let pull = pullBlock else { return }
-        var offset = 0
-        while offset < count {
-            let n = min(Self.maxFrames, count - offset)
-            let bytes = UInt32(n * MemoryLayout<Float>.size)
-            outList[0].mNumberChannels = 1
-            outList[0].mData = UnsafeMutableRawPointer(outL)
-            outList[0].mDataByteSize = bytes
-            outList[1].mNumberChannels = 1
-            outList[1].mData = UnsafeMutableRawPointer(outR)
-            outList[1].mDataByteSize = bytes
-
-            var flags = AudioUnitRenderActionFlags()
-            var ts = AudioTimeStamp()
-            ts.mSampleTime = sampleTime
-            ts.mFlags = .sampleTimeValid
-            let status = renderBlock(&flags, &ts, AUAudioFrameCount(n), 0, outList.unsafeMutablePointer, pull)
-            sampleTime += Double(n)
-
-            if status == noErr,
-               let l = outList[0].mData?.assumingMemoryBound(to: Float.self),
-               let r = outList[1].mData?.assumingMemoryBound(to: Float.self) {
-                let dL = dstL.advanced(by: offset)
-                vDSP_vadd(l, 1, dL, 1, dL, 1, vDSP_Length(n))
-                if let dstR = dstR {
-                    let dR = dstR.advanced(by: offset)
-                    vDSP_vadd(r, 1, dR, 1, dR, 1, vDSP_Length(n))
-                }
-            }
-            offset += n
-        }
-    }
-
-    /// Mide la latencia real pasando una ráfaga corta por la unidad (+1 semitono) y comparando envolventes
-    private func calibrateLatency(reportedSeconds: TimeInterval) -> Int64 {
-        let reported = Int64((reportedSeconds * MultitrackAudioEngine.sampleRate).rounded())
+        // Señal de prueba: ráfaga de 880 Hz con ventana Hann
         let total = 16_384
         let burstStart = 4_096
         let burstLen = 512
         var test = [Float](repeating: 0, count: total)
         for i in 0..<burstLen {
             let window = 0.5 - 0.5 * cos(2.0 * Double.pi * Double(i) / Double(burstLen - 1))
-            test[burstStart + i] = Float(window * sin(2.0 * Double.pi * 880.0 * Double(i) / MultitrackAudioEngine.sampleRate)) * 0.8
+            test[burstStart + i] = Float(window * sin(2.0 * Double.pi * 880.0 * Double(i) / sr)) * 0.8
         }
+        let signal = test
+        let cursor = Cursor()
 
-        var readPos = 0
-        provider = { n, l, r in
-            for i in 0..<n {
-                let idx = readPos + i
-                let v: Float = idx < total ? test[idx] : 0
-                l[i] = v
-                r[i] = v
-            }
-            readPos += n
-        }
-        setSemitones(1)
-        unit.reset()
-
-        let chunk = 512
-        var output: [Float] = []
-        output.reserveCapacity(total)
-        var tmpL = [Float](repeating: 0, count: chunk)
-        var tmpR = [Float](repeating: 0, count: chunk)
-        while output.count < total {
-            for i in 0..<chunk { tmpL[i] = 0; tmpR[i] = 0 }
-            tmpL.withUnsafeMutableBufferPointer { lp in
-                tmpR.withUnsafeMutableBufferPointer { rp in
-                    processAdding(count: chunk, outL: lp.baseAddress!, outR: rp.baseAddress!)
+        let engine = AVAudioEngine()
+        let timePitch = AVAudioUnitTimePitch()
+        timePitch.pitch = 100
+        let source = AVAudioSourceNode(format: fmt) { _, _, frameCount, audioBufferList -> OSStatus in
+            let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
+            let n = Int(frameCount)
+            for b in 0..<abl.count {
+                guard let data = abl[b].mData?.assumingMemoryBound(to: Float.self) else { continue }
+                for i in 0..<n {
+                    let idx = cursor.position + i
+                    data[i] = idx < signal.count ? signal[idx] : 0
                 }
             }
-            output.append(contentsOf: tmpL)
+            cursor.position += n
+            return noErr
         }
-        provider = nil
-        setSemitones(0)
 
-        func envelopePeak(_ signal: [Float]) -> (index: Int, value: Float) {
+        var output: [Float] = []
+        do {
+            try engine.enableManualRenderingMode(.offline, format: fmt, maximumFrameCount: 4096)
+            engine.attach(source)
+            engine.attach(timePitch)
+            engine.connect(source, to: timePitch, format: fmt)
+            engine.connect(timePitch, to: engine.mainMixerNode, format: fmt)
+            try engine.start()
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat, frameCapacity: 4096) else {
+                engine.stop()
+                return fallback(timePitch)
+            }
+            output.reserveCapacity(total)
+            while output.count < total {
+                let status = try engine.renderOffline(1024, to: buffer)
+                guard status == .success, let ch = buffer.floatChannelData else { break }
+                output.append(contentsOf: UnsafeBufferPointer(start: ch[0], count: Int(buffer.frameLength)))
+            }
+            engine.stop()
+        } catch {
+            print("[PULSO PITCH] Calibración offline falló: \(error)")
+            return fallback(timePitch)
+        }
+
+        func envelopePeak(_ s: [Float]) -> (index: Int, value: Float) {
             var best = (index: 0, value: Float(0))
             var acc: Float = 0
             let win = 128
-            for i in 0..<signal.count {
-                acc += abs(signal[i])
-                if i >= win { acc -= abs(signal[i - win]) }
+            for i in 0..<s.count {
+                acc += abs(s[i])
+                if i >= win { acc -= abs(s[i - win]) }
                 if acc > best.value { best = (i, acc) }
             }
             return best
         }
-        let inPeak = envelopePeak(test)
+        let inPeak = envelopePeak(signal)
         let outPeak = envelopePeak(output)
         let measured = Int64(outPeak.index - inPeak.index)
-        if outPeak.value > inPeak.value * 0.05, measured >= 0, measured < 8_192 {
+        if output.count >= total, outPeak.value > inPeak.value * 0.05, measured >= 0, measured < 8_192 {
+            print("[PULSO PITCH] Latencia medida de TimePitch: \(measured) frames")
             return measured
         }
-        print("[PULSO PITCH] Medición de latencia no fiable; uso la reportada (\(reported) frames)")
-        return max(0, reported)
+        print("[PULSO PITCH] Medición no fiable (salida \(outPeak.value)); uso la latencia reportada")
+        return fallback(timePitch)
+    }
+
+    private static func fallback(_ unit: AVAudioUnitTimePitch) -> Int64 {
+        max(0, Int64((unit.auAudioUnit.latency * MultitrackAudioEngine.sampleRate).rounded()))
     }
 }
 
@@ -858,16 +839,25 @@ private final class MultitrackDeck: @unchecked Sendable {
     private let stateLockPtr: UnsafeMutablePointer<os_unfair_lock_s>
     private let peakLockPtr: UnsafeMutablePointer<os_unfair_lock_s>
 
-    // Transposición: stems melódicos (máscara = 1) pasan por el bus de tono; el resto va directo
-    private var pitchBus: PitchShiftBus?
+    // Transposición: stems melódicos (máscara = 1) salen por renderPitched → AVAudioUnitTimePitch; el resto va directo
     private let pitchedMask: UnsafeMutablePointer<UInt8>
     private let appliedGains: UnsafeMutablePointer<Float>
     private let pitchActive: UnsafeMutablePointer<Int32>
     private let pitchNeedsReset: UnsafeMutablePointer<Int32>
-    // Estado exclusivo del hilo de audio
+    /// Latencia del TimePitch en frames: el bus melódico se lee adelantado esta cantidad
+    private var pitchLatency: Int64 = 0
+    /// Cursor del bus melódico (solo hilo de audio; ambos nodos se renderizan en el mismo hilo)
     private var pitchCursor: Int64 = 0
-    private var rtWriteSnapshot: Int64 = 0
-    private var rtCanLogPeaks = false
+
+    // Loop exacto: los cursores del ring son una línea de tiempo "virtual" que crece siempre;
+    // cada vez que el lector vuelve al inicio del loop registra un segmento (virtual → frame de canción).
+    private var loopStartFrame: Int64 = -1   // protegido por stateLock
+    private var loopEndFrame: Int64 = -1     // protegido por stateLock
+    private var writeSongFrame: Int64 = 0    // solo cola del lector
+    private static let maxSegments = 16
+    private var segVirtual = [Int64](repeating: 0, count: MultitrackDeck.maxSegments) // protegido por stateLock
+    private var segSong = [Int64](repeating: 0, count: MultitrackDeck.maxSegments)
+    private var segCount = 1
 
     private let readerQueue = DispatchQueue(label: "pulso.pcm.reader", qos: .userInteractive)
     private var readerTimer: DispatchSourceTimer?
@@ -953,12 +943,90 @@ private final class MultitrackDeck: @unchecked Sendable {
         pitchNeedsReset.deallocate()
     }
 
-    /// Vincula el bus de tono compartido (con el motor detenido, antes de conectar el nodo)
-    func bindPitchBus(_ bus: PitchShiftBus?) {
-        pitchBus = bus
-        bus?.provider = { [unowned(unsafe) self] n, l, r in
-            self.mixPitchedInput(count: n, dstL: l, dstR: r)
+    /// Fija la latencia del TimePitch (con el motor detenido, antes de conectar los nodos)
+    func setPitchLatency(_ frames: Int64) {
+        pitchLatency = max(0, frames)
+    }
+
+    // MARK: Loop exacto
+
+    /// Define (o quita, con nil) la región de loop en frames de canción. El cambio se aplica reescribiendo
+    /// solo lo que el lector adelantó, así que no hay corte ni salto audible.
+    func setLoop(startFrame: Int64?, endFrame: Int64?) {
+        os_unfair_lock_lock(stateLockPtr)
+        if let s = startFrame, let e = endFrame, s >= 0, e > s + 1024 {
+            loopStartFrame = s
+            loopEndFrame = min(e, totalFrames)
+        } else {
+            loopStartFrame = -1
+            loopEndFrame = -1
         }
+        os_unfair_lock_unlock(stateLockPtr)
+        readerQueue.async { [weak self] in
+            self?.rewindWriterForLoopChange()
+        }
+    }
+
+    /// Frame de canción que corresponde a una posición virtual del ring (stateLock tomado)
+    private func songFrameLocked(atVirtual v: Int64) -> Int64 {
+        var k = segCount - 1
+        while k > 0 && segVirtual[k] > v { k -= 1 }
+        return segSong[k] + (v - segVirtual[k])
+    }
+
+    /// Registra un salto del lector (stateLock tomado); descarta segmentos ya reproducidos
+    private func appendSegmentLocked(virtual v: Int64, song s: Int64) {
+        let r = readCursor.pointee
+        while segCount > 1 && segVirtual[1] <= r {
+            for k in 0..<(segCount - 1) {
+                segVirtual[k] = segVirtual[k + 1]
+                segSong[k] = segSong[k + 1]
+            }
+            segCount -= 1
+        }
+        if segCount == Self.maxSegments {
+            for k in 0..<(segCount - 1) {
+                segVirtual[k] = segVirtual[k + 1]
+                segSong[k] = segSong[k + 1]
+            }
+            segCount -= 1
+        }
+        segVirtual[segCount] = v
+        segSong[segCount] = s
+        segCount += 1
+    }
+
+    /// Recorta lo escrito por delante del punto seguro y continúa con la nueva regla de loop (cola del lector)
+    private func rewindWriterForLoopChange() {
+        guard shutdownFlag.pointee == 0, seekingFlag.pointee == 0 else { return }
+        os_unfair_lock_lock(stateLockPtr)
+        let r = readCursor.pointee
+        let w = writeCursor.pointee
+        let ls = loopStartFrame
+        let le = loopEndFrame
+        // Margen que el audio puede estar leyendo ya (buffer en curso + adelanto del bus melódico)
+        var newW = r + 8_192 + pitchLatency
+        guard newW < w else {
+            os_unfair_lock_unlock(stateLockPtr)
+            return
+        }
+        let rSong = songFrameLocked(atVirtual: r)
+        let hasJumpAhead = (0..<segCount).contains { segVirtual[$0] > r && segVirtual[$0] <= newW }
+        var newSong = songFrameLocked(atVirtual: newW)
+        if !hasJumpAhead, ls >= 0, rSong < le, newSong >= le {
+            // El final del loop cae dentro del margen: cortar justo ahí para que la vuelta sea exacta
+            newW = r + (le - rSong)
+            newSong = le
+        }
+        while segCount > 1 && segVirtual[segCount - 1] >= newW { segCount -= 1 }
+        writeCursor.pointee = newW
+        os_unfair_lock_unlock(stateLockPtr)
+
+        writeSongFrame = newSong
+        for file in files {
+            file.framePosition = min(max(0, newSong), file.length)
+        }
+        fillRingBufferIfNeeded()
     }
 
     /// Activa/desactiva la transposición y define qué stems pasan por el bus de tono
@@ -982,11 +1050,13 @@ private final class MultitrackDeck: @unchecked Sendable {
         readerTimer = nil
     }
 
+    /// Posición actual en frames de canción (traduce la línea virtual del ring si hubo vueltas de loop)
     func currentReadFrame() -> Int64 {
         os_unfair_lock_lock(stateLockPtr)
         let r = readCursor.pointee
+        let song = songFrameLocked(atVirtual: r)
         os_unfair_lock_unlock(stateLockPtr)
-        return r
+        return song
     }
 
     func setTargetGain(index: Int, linear: Float) {
@@ -1076,14 +1146,18 @@ private final class MultitrackDeck: @unchecked Sendable {
         os_unfair_lock_lock(stateLockPtr)
         readCursor.pointee = clamped
         writeCursor.pointee = clamped
+        segVirtual[0] = clamped
+        segSong[0] = clamped
+        segCount = 1
         os_unfair_lock_unlock(stateLockPtr)
+        writeSongFrame = clamped
         for file in files {
             file.framePosition = min(clamped, file.length)
         }
-        // El bus de tono se reinicia y realinea en el próximo render
+        // El bus melódico se realinea en el próximo render
         pitchNeedsReset.pointee = 1
         // Pre-llenar ~0.74s antes de liberar el audio para arranque instantáneo sin huecos
-        let prefillTarget = min(totalFrames, clamped + 32_768)
+        let prefillTarget = clamped + 32_768
         while writeCursor.pointee < prefillTarget && shutdownFlag.pointee == 0 {
             if !writeOneChunk() { break }
         }
@@ -1092,21 +1166,39 @@ private final class MultitrackDeck: @unchecked Sendable {
     private func fillRingBufferIfNeeded() {
         os_unfair_lock_lock(stateLockPtr)
         let r = readCursor.pointee
-        let w = writeCursor.pointee
         os_unfair_lock_unlock(stateLockPtr)
-        var currentW = w
-        while (currentW - r) < targetBufferFill && currentW < totalFrames && shutdownFlag.pointee == 0 {
+        while (writeCursor.pointee - r) < targetBufferFill && shutdownFlag.pointee == 0 {
             if !writeOneChunk() { break }
-            currentW = writeCursor.pointee
         }
     }
 
     @discardableResult
     private func writeOneChunk() -> Bool {
         let w = writeCursor.pointee
-        let remainingSong = totalFrames - w
+        os_unfair_lock_lock(stateLockPtr)
+        let ls = loopStartFrame
+        let le = loopEndFrame
+        os_unfair_lock_unlock(stateLockPtr)
+
+        // Con loop activo y antes de su final, el límite de lectura es el final del loop
+        let looping = ls >= 0 && le > ls && writeSongFrame <= le
+        var limit = looping ? le : totalFrames
+        if writeSongFrame >= limit {
+            guard looping else { return false }
+            // Vuelta exacta al inicio del loop: el ring sigue continuo, sin hueco
+            writeSongFrame = ls
+            for file in files {
+                file.framePosition = min(ls, file.length)
+            }
+            os_unfair_lock_lock(stateLockPtr)
+            appendSegmentLocked(virtual: w, song: ls)
+            os_unfair_lock_unlock(stateLockPtr)
+            limit = le
+        }
+        let remainingSong = limit - writeSongFrame
         guard remainingSong > 0 else { return false }
         let chunk = Int(min(Int64(readChunkSize), remainingSong))
+        writeSongFrame += Int64(chunk)
         let startSlot = Int(w & ringMask)
         let firstPart = min(chunk, ringCapacity - startSlot)
         let secondPart = chunk - firstPart
@@ -1195,17 +1287,52 @@ private final class MultitrackDeck: @unchecked Sendable {
         }
     }
 
-    /// Entrada del bus de tono: mezcla los stems melódicos desde su cursor adelantado (hilo de audio)
-    private func mixPitchedInput(count: Int, dstL: UnsafeMutablePointer<Float>, dstR: UnsafeMutablePointer<Float>) {
-        vDSP_vclr(dstL, 1, vDSP_Length(count))
-        vDSP_vclr(dstR, 1, vDSP_Length(count))
+    /// Callback del bus melódico (lo pide el AVAudioUnitTimePitch). Lee los stems transpuestos desde un
+    /// cursor adelantado la latencia del TimePitch, para que su salida coincida con el bus directo.
+    func renderPitched(frameCount: AVAudioFrameCount, audioBufferList: UnsafeMutablePointer<AudioBufferList>) -> OSStatus {
+        let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
+        guard let outL = abl[0].mData?.assumingMemoryBound(to: Float.self) else { return noErr }
+        let outR = (abl.count > 1 ? abl[1].mData?.assumingMemoryBound(to: Float.self) : nil) ?? outL
+        let count = Int(frameCount)
+        vDSP_vclr(outL, 1, vDSP_Length(count))
+        if outR != outL { vDSP_vclr(outR, 1, vDSP_Length(count)) }
+
+        guard pitchActive.pointee == 1 else { return noErr }
+        guard os_unfair_lock_trylock(stateLockPtr) else { return noErr }
+        let isPlay = playingFlag.pointee == 1
+        let isSeek = seekingFlag.pointee == 1
+        let r = readCursor.pointee
+        let w = writeCursor.pointee
+        os_unfair_lock_unlock(stateLockPtr)
+        guard isPlay, !isSeek else { return noErr }
+
+        // Si este nodo se renderiza antes que el directo en el ciclo, `r` aún es el inicio del ciclo
+        if pitchNeedsReset.pointee == 1 {
+            pitchCursor = r + pitchLatency
+            pitchNeedsReset.pointee = 0
+        }
         let frame = pitchCursor
         pitchCursor += Int64(count)
-        // Sin datos suficientes (final de canción o subdesbordamiento): silencio sin desalinear el cursor
-        guard frame >= 0, rtWriteSnapshot - frame >= Int64(count) else { return }
+        // Sin datos suficientes (final de canción): silencio sin desalinear el cursor
+        guard w - frame >= Int64(count) else { return noErr }
+
+        let canLogPeaks = os_unfair_lock_trylock(peakLockPtr)
+        let dstR: UnsafeMutablePointer<Float>? = (outR != outL) ? outR : nil
         for i in 0..<stemCount where pitchedMask[i] == 1 {
-            mixStem(i, fromFrame: frame, count: count, dstL: dstL, dstR: dstR, logPeaks: rtCanLogPeaks)
+            mixStem(i, fromFrame: frame, count: count, dstL: outL, dstR: dstR, logPeaks: canLogPeaks)
         }
+        var mGain = masterGainPtr.pointee
+        if abs(mGain - 1.0) > 0.0001 {
+            vDSP_vsmul(outL, 1, &mGain, outL, 1, vDSP_Length(count))
+            if let dstR = dstR { vDSP_vsmul(dstR, 1, &mGain, dstR, 1, vDSP_Length(count)) }
+        }
+        if canLogPeaks {
+            var mL: Float = 0
+            vDSP_maxmgv(outL, 1, &mL, vDSP_Length(count))
+            if mL > peakLevels[stemCount] { peakLevels[stemCount] = mL }
+            os_unfair_lock_unlock(peakLockPtr)
+        }
+        return noErr
     }
 
     /// Callback de tiempo real: mezcla todos los stems en el mismo frame exacto usando vDSP SIMD
@@ -1241,12 +1368,10 @@ private final class MultitrackDeck: @unchecked Sendable {
             appliedGains[i] = g
         }
 
-        let bus = pitchBus
-        let pitchOn = bus != nil && pitchActive.pointee == 1
-        if pitchOn, pitchNeedsReset.pointee == 1, let bus = bus {
-            // La entrada del bus va adelantada su latencia: su salida coincide con el frame `r` del resto
-            bus.reset()
-            pitchCursor = r + bus.latencyFrames
+        let pitchOn = pitchActive.pointee == 1
+        if pitchOn, pitchNeedsReset.pointee == 1 {
+            // El bus melódico se lee adelantado su latencia: su salida coincide con el frame `r` de este bus
+            pitchCursor = r + pitchLatency
             pitchNeedsReset.pointee = 0
         }
 
@@ -1254,13 +1379,6 @@ private final class MultitrackDeck: @unchecked Sendable {
         for i in 0..<stemCount {
             if pitchOn && pitchedMask[i] == 1 { continue }
             mixStem(i, fromFrame: r, count: count, dstL: outL, dstR: dstR, logPeaks: canLogPeaks)
-        }
-
-        // Bus transpuesto: el NewTimePitch pide su entrada a mixPitchedInput
-        if pitchOn, let bus = bus {
-            rtWriteSnapshot = w
-            rtCanLogPeaks = canLogPeaks
-            bus.processAdding(count: count, outL: outL, outR: dstR)
         }
 
         var mGain = masterGainPtr.pointee
