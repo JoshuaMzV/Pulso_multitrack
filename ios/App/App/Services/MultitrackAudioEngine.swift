@@ -322,6 +322,9 @@ final class MultitrackAudioEngine: ObservableObject {
         engine.connect(pitchNode, to: timePitch, format: format)
         self.pitchSourceNode = pitchNode
 
+        // TimePitch activo desde el arranque (reiniciado en teardownDeck con el motor detenido),
+        // así sus contadores empiezan a la par que los del nodo directo
+        timePitch.bypass = false
         pitchWasActive = false
         applyTranspose()
         applyLoop()
@@ -372,14 +375,10 @@ final class MultitrackAudioEngine: ObservableObject {
     private func applyTranspose() {
         guard let deck = deck else { return }
         let active = transposeSemitones != 0
+        // El TimePitch nunca se reinicia ni se pone en bypass con el motor en marcha: eso rompería la
+        // relación exacta entre lo que pide y lo que entrega, que es la base de la alineación con el click
         timePitch.pitch = Float(transposeSemitones * 100)
-        if active && !pitchWasActive {
-            // Limpiar lo que el TimePitch tenía en cola antes de empezar a alimentarlo
-            timePitch.bypass = false
-            timePitch.reset()
-        }
         deck.setPitch(active: active, mask: pitchedMask)
-        if !active { timePitch.bypass = true }
         pitchWasActive = active
     }
 
@@ -427,7 +426,6 @@ final class MultitrackAudioEngine: ObservableObject {
                 try engine.start()
             }
             let startFrame = AVAudioFramePosition(round(currentSeconds * Self.sampleRate))
-            if pitchWasActive { timePitch.reset() }
             deck.play(fromFrame: startFrame)
             self.isPlaying = true
             startEndCheckTimer()
@@ -460,8 +458,6 @@ final class MultitrackAudioEngine: ObservableObject {
         guard let deck = deck else { return }
 
         let targetFrame = AVAudioFramePosition(round(clamped * Self.sampleRate))
-        // Evitar que el TimePitch suelte la cola de la posición anterior tras el salto
-        if pitchWasActive { timePitch.reset() }
         if isPlaying {
             deck.play(fromFrame: targetFrame)
         } else {
@@ -846,8 +842,15 @@ private final class MultitrackDeck: @unchecked Sendable {
     private let pitchNeedsReset: UnsafeMutablePointer<Int32>
     /// Latencia del TimePitch en frames: el bus melódico se lee adelantado esta cantidad
     private var pitchLatency: Int64 = 0
-    /// Cursor del bus melódico (solo hilo de audio; ambos nodos se renderizan en el mismo hilo)
-    private var pitchCursor: Int64 = 0
+    // Alineación exacta del bus melódico (solo hilo de audio; ambos nodos se renderizan en el mismo hilo).
+    // Contamos las muestras que pide el mezclador al nodo directo (t) y las que pide el TimePitch al
+    // nodo melódico (τ), ambas desde que se conectaron con el TimePitch recién reiniciado. La entrada τ
+    // sale del TimePitch en t = τ + latencia, así que su frame de canción es (r − t) + τ + latencia.
+    // Esto incluye lo que el TimePitch pide por adelantado, que con un cursor fijo quedaba sin compensar.
+    private var directFramesTotal: Int64 = 0
+    private var pitchFramesTotal: Int64 = 0
+    /// r − t del último ciclo del nodo directo (constante mientras la reproducción es continua)
+    private var directOffset: Int64 = 0
 
     // Loop exacto: los cursores del ring son una línea de tiempo "virtual" que crece siempre;
     // cada vez que el lector vuelve al inicio del loop registra un segmento (virtual → frame de canción).
@@ -1005,7 +1008,7 @@ private final class MultitrackDeck: @unchecked Sendable {
         let ls = loopStartFrame
         let le = loopEndFrame
         // Margen que el audio puede estar leyendo ya (buffer en curso + adelanto del bus melódico)
-        var newW = r + 8_192 + pitchLatency
+        var newW = r + 16_384 + pitchLatency
         guard newW < w else {
             os_unfair_lock_unlock(stateLockPtr)
             return
@@ -1034,10 +1037,7 @@ private final class MultitrackDeck: @unchecked Sendable {
         for i in 0..<stemCount {
             pitchedMask[i] = (i < mask.count && mask[i]) ? 1 : 0
         }
-        let wasActive = pitchActive.pointee == 1
-        if active && !wasActive {
-            pitchNeedsReset.pointee = 1
-        }
+        // No hace falta realinear al activar: la relación entre contadores es válida todo el tiempo
         pitchActive.pointee = active ? 1 : 0
     }
 
@@ -1287,13 +1287,17 @@ private final class MultitrackDeck: @unchecked Sendable {
         }
     }
 
-    /// Callback del bus melódico (lo pide el AVAudioUnitTimePitch). Lee los stems transpuestos desde un
-    /// cursor adelantado la latencia del TimePitch, para que su salida coincida con el bus directo.
+    /// Callback del bus melódico (lo pide el AVAudioUnitTimePitch). Cada bloque pedido se lee desde el frame
+    /// que, tras la latencia del TimePitch, coincide exactamente con lo que suena en el bus directo.
     func renderPitched(frameCount: AVAudioFrameCount, audioBufferList: UnsafeMutablePointer<AudioBufferList>) -> OSStatus {
+        let count = Int(frameCount)
+        // Contar SIEMPRE, antes de cualquier salida temprana, para no perder la relación τ ↔ t
+        let tau = pitchFramesTotal
+        pitchFramesTotal += Int64(count)
+
         let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
         guard let outL = abl[0].mData?.assumingMemoryBound(to: Float.self) else { return noErr }
         let outR = (abl.count > 1 ? abl[1].mData?.assumingMemoryBound(to: Float.self) : nil) ?? outL
-        let count = Int(frameCount)
         vDSP_vclr(outL, 1, vDSP_Length(count))
         if outR != outL { vDSP_vclr(outR, 1, vDSP_Length(count)) }
 
@@ -1304,17 +1308,12 @@ private final class MultitrackDeck: @unchecked Sendable {
         let r = readCursor.pointee
         let w = writeCursor.pointee
         os_unfair_lock_unlock(stateLockPtr)
-        guard isPlay, !isSeek else { return noErr }
+        // Tras un salto, esperar a que el nodo directo publique el nuevo desfase r − t
+        guard isPlay, !isSeek, pitchNeedsReset.pointee == 0 else { return noErr }
 
-        // Si este nodo se renderiza antes que el directo en el ciclo, `r` aún es el inicio del ciclo
-        if pitchNeedsReset.pointee == 1 {
-            pitchCursor = r + pitchLatency
-            pitchNeedsReset.pointee = 0
-        }
-        let frame = pitchCursor
-        pitchCursor += Int64(count)
-        // Sin datos suficientes (final de canción): silencio sin desalinear el cursor
-        guard w - frame >= Int64(count) else { return noErr }
+        let frame = directOffset + tau + pitchLatency
+        // Fuera del rango escrito del ring (inicio, final de canción o subdesbordamiento): silencio
+        guard frame >= 0, frame >= r - 8_192, w - frame >= Int64(count) else { return noErr }
 
         let canLogPeaks = os_unfair_lock_trylock(peakLockPtr)
         let dstR: UnsafeMutablePointer<Float>? = (outR != outL) ? outR : nil
@@ -1337,10 +1336,14 @@ private final class MultitrackDeck: @unchecked Sendable {
 
     /// Callback de tiempo real: mezcla todos los stems en el mismo frame exacto usando vDSP SIMD
     func render(frameCount: AVAudioFrameCount, audioBufferList: UnsafeMutablePointer<AudioBufferList>) -> OSStatus {
+        let count = Int(frameCount)
+        // Contar SIEMPRE las muestras de salida (t), antes de cualquier salida temprana
+        let tStart = directFramesTotal
+        directFramesTotal += Int64(count)
+
         let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
         guard let outL = abl[0].mData?.assumingMemoryBound(to: Float.self) else { return noErr }
         let outR = (abl.count > 1 ? abl[1].mData?.assumingMemoryBound(to: Float.self) : nil) ?? outL
-        let count = Int(frameCount)
 
         vDSP_vclr(outL, 1, vDSP_Length(count))
         if outR != outL {
@@ -1356,6 +1359,10 @@ private final class MultitrackDeck: @unchecked Sendable {
 
         guard isPlay, !isSeek, (w - r) >= Int64(count) else { return noErr }
 
+        // Desfase r − t de este ciclo: el bus melódico lo usa para mapear cada bloque que pide el TimePitch
+        directOffset = r - tStart
+        pitchNeedsReset.pointee = 0
+
         let canLogPeaks = os_unfair_lock_trylock(peakLockPtr)
         let dstR: UnsafeMutablePointer<Float>? = (outR != outL) ? outR : nil
 
@@ -1369,11 +1376,6 @@ private final class MultitrackDeck: @unchecked Sendable {
         }
 
         let pitchOn = pitchActive.pointee == 1
-        if pitchOn, pitchNeedsReset.pointee == 1 {
-            // El bus melódico se lee adelantado su latencia: su salida coincide con el frame `r` de este bus
-            pitchCursor = r + pitchLatency
-            pitchNeedsReset.pointee = 0
-        }
 
         // Bus directo: todos los stems, o solo los excluidos de transposición (click, guía, batería)
         for i in 0..<stemCount {
