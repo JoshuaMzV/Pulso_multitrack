@@ -46,9 +46,25 @@ final class MultitrackAudioEngine: ObservableObject {
     private var masterDbValue: Float = 0.0
 
     // Transposición: nodo melódico → AVAudioUnitTimePitch → mezclador (unidad compartida entre canciones)
-    private let timePitch = AVAudioUnitTimePitch()
+    /// Solapamiento de ventanas del TimePitch (3–32, por defecto 8). Más alto = sonido más natural y menos
+    /// "metálico" a costa de más CPU. La calibración usa el mismo valor porque la latencia depende de él.
+    nonisolated static let timePitchOverlap: Float = 16
+    private let timePitch: AVAudioUnitTimePitch = {
+        let unit = AVAudioUnitTimePitch()
+        unit.overlap = MultitrackAudioEngine.timePitchOverlap
+        return unit
+    }()
     private var pitchSourceNode: AVAudioSourceNode?
     private lazy var pitchLatencyFrames: Int64 = PitchLatencyCalibrator.measure()
+
+    /// Ajuste fino manual de sincronía del tono en ms (positivo = melódicos antes). Se guarda en el dispositivo.
+    static let pitchSyncTrimKey = "pulso.pitchSyncTrimMs"
+    private(set) var pitchSyncTrimMs: Double = UserDefaults.standard.double(forKey: MultitrackAudioEngine.pitchSyncTrimKey)
+
+    /// Latencia efectiva: medida + ajuste fino
+    private var effectivePitchLatency: Int64 {
+        max(0, pitchLatencyFrames + Int64((pitchSyncTrimMs / 1000.0 * Self.sampleRate).rounded()))
+    }
     private var transposeSemitones: Int = 0
     private var pitchedMask: [Bool] = []
     private var pitchWasActive = false
@@ -296,7 +312,7 @@ final class MultitrackAudioEngine: ObservableObject {
 
         // Transposición: click, guía y batería quedan fuera del bus de tono
         pitchedMask = stems.map { !Self.isTransposeExcluded($0) }
-        newDeck.setPitchLatency(pitchLatencyFrames)
+        newDeck.setPitchLatency(effectivePitchLatency)
 
         guard let format = AVAudioFormat(standardFormatWithSampleRate: Self.sampleRate, channels: 2) else {
             self.isPreparingAudio = false
@@ -370,6 +386,13 @@ final class MultitrackAudioEngine: ObservableObject {
     func setTranspose(semitones: Int) {
         transposeSemitones = max(-12, min(12, semitones))
         applyTranspose()
+    }
+
+    /// Ajuste fino de sincronía del tono (ms). Se aplica al instante, incluso con la canción sonando.
+    func setPitchSyncTrim(ms: Double) {
+        pitchSyncTrimMs = max(-60, min(60, ms))
+        UserDefaults.standard.set(pitchSyncTrimMs, forKey: Self.pitchSyncTrimKey)
+        deck?.setPitchLatency(effectivePitchLatency)
     }
 
     private func applyTranspose() {
@@ -734,21 +757,28 @@ enum PitchLatencyCalibrator {
         let sr = MultitrackAudioEngine.sampleRate
         guard let fmt = AVAudioFormat(standardFormatWithSampleRate: sr, channels: 2) else { return 0 }
 
-        // Señal de prueba: ráfaga de 880 Hz con ventana Hann
+        // Señal de prueba: golpe percusivo (ataque de 1 ms y caída rápida) con varios armónicos,
+        // parecido a un acorde rasgueado; el oído alinea por el ataque, no por el pico de energía
         let total = 16_384
-        let burstStart = 4_096
-        let burstLen = 512
+        let hitStart = 4_096
+        let hitLen = 4_096
         var test = [Float](repeating: 0, count: total)
-        for i in 0..<burstLen {
-            let window = 0.5 - 0.5 * cos(2.0 * Double.pi * Double(i) / Double(burstLen - 1))
-            test[burstStart + i] = Float(window * sin(2.0 * Double.pi * 880.0 * Double(i) / sr)) * 0.8
+        let partials: [Double] = [196, 247, 294, 392, 587, 784, 1175]
+        for i in 0..<hitLen {
+            let t = Double(i) / sr
+            let attack = min(1.0, t / 0.001)
+            let decay = exp(-t / 0.035)
+            var v = 0.0
+            for f in partials { v += sin(2.0 * Double.pi * f * t) }
+            test[hitStart + i] = Float(attack * decay * v / Double(partials.count)) * 0.8
         }
         let signal = test
         let cursor = Cursor()
 
         let engine = AVAudioEngine()
         let timePitch = AVAudioUnitTimePitch()
-        timePitch.pitch = 100
+        timePitch.overlap = MultitrackAudioEngine.timePitchOverlap
+        timePitch.pitch = 300
         let source = AVAudioSourceNode(format: fmt) { _, _, frameCount, audioBufferList -> OSStatus in
             let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
             let n = Int(frameCount)
@@ -787,25 +817,30 @@ enum PitchLatencyCalibrator {
             return fallback(timePitch)
         }
 
-        func envelopePeak(_ s: [Float]) -> (index: Int, value: Float) {
-            var best = (index: 0, value: Float(0))
+        /// Inicio del ataque: primer punto donde la envolvente suavizada alcanza el 30 % de su máximo
+        func attackOnset(_ s: [Float]) -> (index: Int, peak: Float) {
+            let win = 32
+            var env = [Float](repeating: 0, count: s.count)
             var acc: Float = 0
-            let win = 128
             for i in 0..<s.count {
                 acc += abs(s[i])
                 if i >= win { acc -= abs(s[i - win]) }
-                if acc > best.value { best = (i, acc) }
+                env[i] = acc / Float(win)
             }
-            return best
+            let peak = env.max() ?? 0
+            guard peak > 0 else { return (0, 0) }
+            let threshold = peak * 0.3
+            let idx = env.firstIndex(where: { $0 >= threshold }) ?? 0
+            return (idx, peak)
         }
-        let inPeak = envelopePeak(signal)
-        let outPeak = envelopePeak(output)
-        let measured = Int64(outPeak.index - inPeak.index)
-        if output.count >= total, outPeak.value > inPeak.value * 0.05, measured >= 0, measured < 8_192 {
-            print("[PULSO PITCH] Latencia medida de TimePitch: \(measured) frames")
+        let inOnset = attackOnset(signal)
+        let outOnset = attackOnset(output)
+        let measured = Int64(outOnset.index - inOnset.index)
+        if output.count >= total, outOnset.peak > inOnset.peak * 0.05, measured >= 0, measured < 8_192 {
+            print("[PULSO PITCH] Latencia medida de TimePitch (ataque): \(measured) frames (\(String(format: "%.1f", Double(measured) / sr * 1000)) ms)")
             return measured
         }
-        print("[PULSO PITCH] Medición no fiable (salida \(outPeak.value)); uso la latencia reportada")
+        print("[PULSO PITCH] Medición no fiable (salida \(outOnset.peak)); uso la latencia reportada")
         return fallback(timePitch)
     }
 
@@ -946,7 +981,8 @@ private final class MultitrackDeck: @unchecked Sendable {
         pitchNeedsReset.deallocate()
     }
 
-    /// Fija la latencia del TimePitch (con el motor detenido, antes de conectar los nodos)
+    /// Fija la latencia del TimePitch. Puede cambiarse en marcha (ajuste fino): es un entero de 64 bits
+    /// alineado que el hilo de audio lee una vez por bloque, así que el cambio entra en el siguiente bloque.
     func setPitchLatency(_ frames: Int64) {
         pitchLatency = max(0, frames)
     }

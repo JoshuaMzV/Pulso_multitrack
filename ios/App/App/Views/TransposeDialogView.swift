@@ -77,6 +77,44 @@ struct TransposeDialogView: View {
                     }
                 }
 
+                // Ajuste fino de sincronía (solo tiene efecto con la canción transpuesta)
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("SINCRONÍA DEL TONO")
+                            .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                            .foregroundColor(PulsoTheme.textLight)
+                        Text("Si los instrumentos suenan tarde frente al click, súbelo")
+                            .font(.system(size: 9))
+                            .foregroundColor(PulsoTheme.textDim)
+                    }
+                    Spacer()
+                    Button(action: { vm.nudgePitchSync(by: -2) }) {
+                        Image(systemName: "minus")
+                            .font(.system(size: 11, weight: .bold))
+                            .frame(width: 28, height: 26)
+                            .background(PulsoTheme.raise)
+                            .cornerRadius(4)
+                    }
+                    Button(action: { vm.resetPitchSync() }) {
+                        Text(String(format: "%+.0f ms", vm.pitchSyncTrimMs))
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .foregroundColor(vm.pitchSyncTrimMs == 0 ? PulsoTheme.textLight : PulsoTheme.amber)
+                            .frame(width: 62, height: 26)
+                            .background(PulsoTheme.panel)
+                            .cornerRadius(4)
+                    }
+                    Button(action: { vm.nudgePitchSync(by: 2) }) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .bold))
+                            .frame(width: 28, height: 26)
+                            .background(PulsoTheme.raise)
+                            .cornerRadius(4)
+                    }
+                }
+                .foregroundColor(PulsoTheme.textLight)
+                .opacity(vm.isTransposed ? 1 : 0.45)
+                .disabled(!vm.isTransposed)
+
                 Text("El tempo se conserva. Click, guía y batería quedan sin transponer.")
                     .font(.system(size: 11))
                     .foregroundColor(PulsoTheme.textDim)

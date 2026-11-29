@@ -114,6 +114,8 @@ final class ShowViewModel: ObservableObject {
     }
     @Published var padActive: Bool = false
     @Published var padKey: String = "Bb"
+    /// Ajuste fino de sincronía del tono en ms (positivo = melódicos antes)
+    @Published var pitchSyncTrimMs: Double = MultitrackAudioEngine.shared.pitchSyncTrimMs
 
     // Stems for active song
     @Published var stems: [StemItem] = []
@@ -524,6 +526,17 @@ final class ShowViewModel: ObservableObject {
     }
 
     /// Transpone la canción activa a `note` sin cambiar el tempo. Elegir la nota original quita la transposición.
+    /// Mueve el ajuste fino de sincronía en pasos de ms y lo aplica en vivo
+    func nudgePitchSync(by deltaMs: Double) {
+        MultitrackAudioEngine.shared.setPitchSyncTrim(ms: pitchSyncTrimMs + deltaMs)
+        pitchSyncTrimMs = MultitrackAudioEngine.shared.pitchSyncTrimMs
+    }
+
+    func resetPitchSync() {
+        MultitrackAudioEngine.shared.setPitchSyncTrim(ms: 0)
+        pitchSyncTrimMs = 0
+    }
+
     func selectTransposeKey(_ note: String) {
         let isOriginal = MusicalKey.noteIndex(note) == MusicalKey.noteIndex(currentSong.key)
         let target: String? = isOriginal ? nil : MusicalKey.root(of: note)
