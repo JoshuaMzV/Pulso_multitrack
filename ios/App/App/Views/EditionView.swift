@@ -1137,8 +1137,10 @@ struct ArrangerSectionsBand: View {
                     .contentShape(Rectangle())
                     .onTapGesture { selectedId = nil }
 
-                ForEach(Array(vm.currentSong.sections.enumerated()), id: \.offset) { _, sec in
-                    sectionChip(sec, barWidth: barWidth)
+                // Por índice, no con enumerated(): el tipo de sus elementos no se resuelve en el runtime
+                // de iOS 16 dentro de este closure y la app se cerraba (señal 11)
+                ForEach(vm.currentSong.sections.indices, id: \.self) { index in
+                    sectionChip(vm.currentSong.sections[index], barWidth: barWidth)
                 }
             }
         }

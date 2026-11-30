@@ -28,8 +28,9 @@ struct EQPanelView: View {
                     .opacity(settings.bypass ? 0.4 : 1)
 
                 HStack(alignment: .top, spacing: 10) {
-                    ForEach(Array(settings.bands.enumerated()), id: \.offset) { index, band in
-                        bandColumn(index: index, band: band)
+                    // Por índice (evita enumerated(), que falla en el runtime de iOS 16)
+                    ForEach(settings.bands.indices, id: \.self) { index in
+                        bandColumn(index: index, band: settings.bands[index])
                     }
                     Divider().frame(height: 210).background(PulsoTheme.line2)
                     outputColumn
