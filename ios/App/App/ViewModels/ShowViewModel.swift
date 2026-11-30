@@ -551,19 +551,39 @@ final class ShowViewModel: ObservableObject {
             colorHex: colorHex
         )
         currentSong.sections.append(newSec)
-        currentSong.sections.sort { $0.startBar < $1.startBar }
-
-        if let idx = setlist.songs.firstIndex(where: { $0.id == currentSong.id }) {
-            setlist.songs[idx].sections = currentSong.sections
-        }
-        objectWillChange.send()
+        normalizeSections()
     }
 
     func removeSection(id: Int) {
         currentSong.sections.removeAll { $0.id == id }
+        normalizeSections()
+    }
+
+    /// Cambia inicio y largo de una sección (arranger editable) y devuelve su id tras reordenar
+    @discardableResult
+    func updateSectionBounds(id: Int, startBar: Int, lengthBars: Int) -> Int? {
+        guard let i = currentSong.sections.firstIndex(where: { $0.id == id }) else { return nil }
+        let name = currentSong.sections[i].name
+        let color = currentSong.sections[i].colorHex
+        let start = max(1, startBar)
+        currentSong.sections[i].startBar = start
+        currentSong.sections[i].lengthBars = max(1, lengthBars)
+        normalizeSections()
+        return currentSong.sections.firstIndex { $0.startBar == start && $0.name == name && $0.colorHex == color }
+    }
+
+    /// Ordena las secciones por compás y renumera sus ids (el resto de la app usa id = posición),
+    /// guarda en el setlist (se sube con Guardar) y recoloca la sección activa y el loop
+    private func normalizeSections() {
+        let sorted = currentSong.sections.sorted { $0.startBar < $1.startBar }
+        currentSong.sections = sorted.enumerated().map { index, sec in
+            SectionItem(id: index, name: sec.name, startBar: sec.startBar, lengthBars: sec.lengthBars, colorHex: sec.colorHex)
+        }
         if let idx = setlist.songs.firstIndex(where: { $0.id == currentSong.id }) {
             setlist.songs[idx].sections = currentSong.sections
         }
+        activeSectionIndex = sectionIndex(at: currentSeconds) ?? min(activeSectionIndex, max(0, currentSong.sections.count - 1))
+        syncLoopRegion()
         objectWillChange.send()
     }
 

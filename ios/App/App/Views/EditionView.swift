@@ -405,47 +405,9 @@ struct EditionView: View {
             Color.clear
                 .frame(width: 64)
 
-            GeometryReader { geo in
-                let bandWidth = geo.size.width
-                let totBars = CGFloat(vm.timelineBarSpan)
-
-                ZStack(alignment: .leading) {
-                    ForEach(vm.currentSong.sections) { sec in
-                        let xPos = (CGFloat(max(0, sec.startBar - 1)) / totBars) * bandWidth
-                        let secWidth = max(0.0, (CGFloat(sec.lengthBars) / totBars) * bandWidth)
-                        let isSelected = vm.activeSectionIndex == sec.id
-
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(sec.color.opacity(0.25))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 4)
-                                        .stroke(isSelected ? Color.white : sec.color.opacity(0.8), lineWidth: isSelected ? 1.5 : 1)
-                                )
-
-                            if secWidth > 48 {
-                                Text(sec.name)
-                                    .font(.system(size: 9, weight: .black, design: .monospaced))
-                                    .foregroundColor(sec.color)
-                                    .lineLimit(1)
-                            } else {
-                                Text(sec.shortName)
-                                    .font(.system(size: 9.5, weight: .black, design: .monospaced))
-                                    .foregroundColor(sec.color)
-                                    .lineLimit(1)
-                            }
-                        }
-                        .frame(width: secWidth, height: 22)
-                        .offset(x: xPos)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            if let idx = vm.currentSong.sections.firstIndex(where: { $0.id == sec.id }) {
-                                vm.jumpToSection(index: idx)
-                            }
-                        }
-                    }
-                }
-            }
+            // Secciones editables: tocar = seleccionar y saltar; arrastrar = mover; tiradores = tamaño;
+            // pulsación larga = eliminar. Al soltar se ordenan solas por posición.
+            ArrangerSectionsBand(vm: vm)
         }
     }
 
@@ -1124,5 +1086,139 @@ private struct LiveMeter: View {
         } else {
             meterView
         }
+    }
+}
+
+// MARK: - Banda de secciones editable (arranger)
+
+/// Igual que la web: tocar selecciona y salta; arrastrar el cuerpo mueve la sección; con la sección
+/// seleccionada aparecen tiradores en los bordes para cambiar su tamaño; pulsación larga la elimina.
+/// Todo se ajusta a compases enteros y, al soltar, las secciones se ordenan por posición.
+struct ArrangerSectionsBand: View {
+    @ObservedObject var vm: ShowViewModel
+    @State private var selectedId: Int?
+    @State private var live: LiveEdit?
+    @State private var pendingDelete: SectionItem?
+
+    private enum Mode { case move, left, right }
+    private struct LiveEdit {
+        let id: Int
+        var startBar: Int
+        var lengthBars: Int
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let totBars = max(1, CGFloat(vm.timelineBarSpan))
+            let barWidth = geo.size.width / totBars
+
+            ZStack(alignment: .leading) {
+                // Tocar fuera de las secciones quita la selección
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { selectedId = nil }
+
+                ForEach(vm.currentSong.sections) { sec in
+                    sectionChip(sec, barWidth: barWidth)
+                }
+            }
+        }
+        .confirmationDialog(
+            "¿Eliminar sección \"\(pendingDelete?.name ?? "")\"?",
+            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Eliminar", role: .destructive) {
+                if let sec = pendingDelete {
+                    vm.removeSection(id: sec.id)
+                    selectedId = nil
+                }
+                pendingDelete = nil
+            }
+            Button("Cancelar", role: .cancel) { pendingDelete = nil }
+        }
+    }
+
+    private func sectionChip(_ sec: SectionItem, barWidth: CGFloat) -> some View {
+        let edit = (live?.id == sec.id) ? live : nil
+        let start = edit?.startBar ?? sec.startBar
+        let length = edit?.lengthBars ?? sec.lengthBars
+        let width = max(barWidth, CGFloat(length) * barWidth)
+        let isSelected = selectedId == sec.id
+        let isPlaying = vm.activeSectionIndex == sec.id
+
+        return ZStack {
+            RoundedRectangle(cornerRadius: 4)
+                .fill(sec.color.opacity(isSelected ? 0.4 : 0.25))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4)
+                        .stroke(isSelected ? PulsoTheme.amber : (isPlaying ? PulsoTheme.textLight : sec.color.opacity(0.8)),
+                                lineWidth: isSelected || isPlaying ? 1.5 : 1)
+                )
+
+            Text(width > 48 ? sec.name : sec.shortName)
+                .font(.system(size: width > 48 ? 9 : 9.5, weight: .black, design: .monospaced))
+                .foregroundColor(sec.color)
+                .lineLimit(1)
+                .padding(.horizontal, isSelected ? 10 : 2)
+
+            // Tiradores de tamaño (solo con la sección seleccionada)
+            if isSelected {
+                HStack {
+                    resizeHandle(sec, mode: .left, barWidth: barWidth)
+                    Spacer(minLength: 0)
+                    resizeHandle(sec, mode: .right, barWidth: barWidth)
+                }
+            }
+        }
+        .frame(width: width, height: 22)
+        .offset(x: CGFloat(max(0, start - 1)) * barWidth)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            selectedId = sec.id
+            if let idx = vm.currentSong.sections.firstIndex(where: { $0.id == sec.id }) {
+                vm.jumpToSection(index: idx)
+            }
+        }
+        .onLongPressGesture(minimumDuration: 0.7) { pendingDelete = sec }
+        .gesture(dragGesture(sec, mode: .move, barWidth: barWidth))
+        .zIndex(isSelected ? 1 : 0)
+    }
+
+    private func resizeHandle(_ sec: SectionItem, mode: Mode, barWidth: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: 2)
+            .fill(PulsoTheme.amber)
+            .frame(width: 6, height: 16)
+            .padding(.horizontal, 2)
+            .frame(width: 14, height: 22)
+            .contentShape(Rectangle())
+            .highPriorityGesture(dragGesture(sec, mode: mode, barWidth: barWidth))
+    }
+
+    private func dragGesture(_ sec: SectionItem, mode: Mode, barWidth: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 4)
+            .onChanged { value in
+                let delta = Int((value.translation.width / max(1, barWidth)).rounded())
+                let end = sec.startBar + sec.lengthBars
+                var edit = LiveEdit(id: sec.id, startBar: sec.startBar, lengthBars: sec.lengthBars)
+                switch mode {
+                case .move:
+                    edit.startBar = max(1, sec.startBar + delta)
+                case .left:
+                    edit.startBar = min(end - 1, max(1, sec.startBar + delta))
+                    edit.lengthBars = end - edit.startBar
+                case .right:
+                    edit.lengthBars = max(1, sec.lengthBars + delta)
+                }
+                selectedId = sec.id
+                live = edit
+            }
+            .onEnded { _ in
+                if let edit = live, edit.id == sec.id {
+                    let newId = vm.updateSectionBounds(id: sec.id, startBar: edit.startBar, lengthBars: edit.lengthBars)
+                    selectedId = newId
+                }
+                live = nil
+            }
     }
 }

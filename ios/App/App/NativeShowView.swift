@@ -77,6 +77,21 @@ struct PulsoRootView: View {
         .animation(.easeInOut(duration: 0.2), value: vm.showingTransposeDialog)
         .preferredColorScheme(vm.isDarkMode ? .dark : .light)
         .background(PulsoTheme.bg.ignoresSafeArea())
+        // Esta vista vive dentro de un UIHostingController hijo: `.preferredColorScheme` no llega a la
+        // ventana en ese caso, así que el tema se aplica también directamente a las ventanas de la app
+        .onAppear { Self.applyInterfaceStyle(dark: vm.isDarkMode) }
+        .onChange(of: vm.isDarkMode) { dark in Self.applyInterfaceStyle(dark: dark) }
+    }
+
+    /// Fuerza claro/oscuro en todas las ventanas (incluye colores dinámicos de UIKit y controles del sistema)
+    static func applyInterfaceStyle(dark: Bool) {
+        let style: UIUserInterfaceStyle = dark ? .dark : .light
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows {
+                window.overrideUserInterfaceStyle = style
+            }
+        }
     }
 }
 
@@ -84,7 +99,7 @@ struct PulsoRootView: View {
 final class NativeShowView: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(red: 17/255, green: 17/255, blue: 17/255, alpha: 1.0)
+        view.backgroundColor = UIColor.dynamic(dark: 0x111111, light: 0xF5F3EB)
 
         let hosting = UIHostingController(rootView: PulsoRootView())
         addChild(hosting)
