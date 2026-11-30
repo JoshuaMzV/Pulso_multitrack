@@ -157,6 +157,71 @@ struct StemItem: Identifiable, Hashable, Codable {
     }
 }
 
+// MARK: - EQ (mismo formato que la web: song.mix[stemId].eq)
+
+/// Banda del EQ paramétrico. `shape`: 0 = shelf graves, 1 = campana, 2 = shelf agudos
+struct EQBand: Codable, Hashable {
+    var frequency: Double
+    var gainDb: Double = 0
+    var q: Double = 1
+    var shape: Int
+}
+
+struct EQSettings: Codable, Hashable {
+    var bypass: Bool = false
+    var outputDb: Double = 0
+    var bands: [EQBand]
+
+    /// Valores iniciales neutros, como `defaultEq` de la web (4 bandas por stem, 6 en el master)
+    static func neutral(master: Bool = false) -> EQSettings {
+        let frequencies: [Double] = master ? [80, 200, 500, 1500, 4000, 10000] : [100, 400, 2500, 10000]
+        let bands = frequencies.enumerated().map { i, f in
+            EQBand(frequency: f, gainDb: 0, q: 1, shape: i == 0 ? 0 : (i == frequencies.count - 1 ? 2 : 1))
+        }
+        return EQSettings(bypass: false, outputDb: 0, bands: bands)
+    }
+
+    /// Sin efecto audible (bypass o todo a 0 dB)
+    var isNeutral: Bool { bypass || (outputDb == 0 && bands.allSatisfy { $0.gainDb == 0 }) }
+
+    /// Acota los valores a los mismos límites que la web
+    func clamped() -> EQSettings {
+        var copy = self
+        copy.outputDb = min(12, max(-12, outputDb))
+        copy.bands = bands.map { band in
+            var b = band
+            b.frequency = min(20000, max(20, b.frequency))
+            b.gainDb = min(12, max(-12, b.gainDb))
+            b.q = min(12, max(0.1, b.q))
+            b.shape = min(2, max(0, b.shape))
+            return b
+        }
+        return copy
+    }
+
+    // Decodificación tolerante (datos guardados por la web o versiones anteriores)
+    enum CodingKeys: String, CodingKey { case bypass, outputDb, bands }
+    init(bypass: Bool, outputDb: Double, bands: [EQBand]) {
+        self.bypass = bypass
+        self.outputDb = outputDb
+        self.bands = bands
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        bypass = (try? c.decode(Bool.self, forKey: .bypass)) ?? false
+        outputDb = (try? c.decode(Double.self, forKey: .outputDb)) ?? 0
+        bands = (try? c.decode([EQBand].self, forKey: .bands)) ?? EQSettings.neutral().bands
+    }
+}
+
+/// Entrada de `song.mix` de la web. iOS usa `eq`; el resto se conserva tal cual al volver a guardar.
+struct SongMixEntry: Codable, Hashable {
+    var gain: Double?
+    var muted: Bool?
+    var solo: Bool?
+    var eq: EQSettings?
+}
+
 enum TransitionMode: String, CaseIterable, Hashable, Codable {
     case stop = "stop" // Con pausa
     case instant = "instant" // Al terminar
@@ -195,6 +260,22 @@ struct SongItem: Identifiable, Hashable, Codable {
     var transition: TransitionMode = .stop
     /// Tono al que se transpone la canción (nil = original). Compartido con la versión web vía setlists.
     var transposeKey: String? = nil
+    /// Mezcla guardada por canción (mismo formato que la web: `song.mix[stemId]`); iOS usa el EQ
+    var mix: [String: SongMixEntry] = [:]
+
+    /// EQ de un stem (neutro si no hay ajustes guardados)
+    func eq(for stemId: String) -> EQSettings {
+        mix[stemId]?.eq ?? EQSettings.neutral()
+    }
+
+    /// EQ guardados por stem (solo los que existen), para el motor de audio
+    var eqByStem: [String: EQSettings] {
+        var result: [String: EQSettings] = [:]
+        for (stemId, entry) in mix {
+            if let eq = entry.eq { result[stemId] = eq }
+        }
+        return result
+    }
 
     /// Nombre de la carpeta en disco para almacenar los stems
     var folderName: String {
@@ -270,7 +351,7 @@ struct SongItem: Identifiable, Hashable, Codable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, artist, bpm, key, signature, timeSignature, durationSeconds, stems, backendStems, sections, coverUrl, cover, downloadUrl, folderId, transition, transposeKey
+        case id, title, artist, bpm, key, signature, timeSignature, durationSeconds, stems, backendStems, sections, coverUrl, cover, downloadUrl, folderId, transition, transposeKey, mix
     }
 
     init(from decoder: Decoder) throws {
@@ -298,6 +379,7 @@ struct SongItem: Identifiable, Hashable, Codable {
         self.folderId = try? container.decode(String.self, forKey: .folderId)
         self.transition = (try? container.decode(TransitionMode.self, forKey: .transition)) ?? .stop
         self.transposeKey = try? container.decode(String.self, forKey: .transposeKey)
+        self.mix = (try? container.decode([String: SongMixEntry].self, forKey: .mix)) ?? [:]
     }
 
     func encode(to encoder: Encoder) throws {
@@ -316,6 +398,7 @@ struct SongItem: Identifiable, Hashable, Codable {
         try container.encodeIfPresent(folderId, forKey: .folderId)
         try container.encode(transition, forKey: .transition)
         try container.encodeIfPresent(transposeKey, forKey: .transposeKey)
+        if !mix.isEmpty { try container.encode(mix, forKey: .mix) }
     }
 }
 

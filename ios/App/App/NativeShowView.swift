@@ -50,6 +50,12 @@ struct PulsoRootView: View {
                     .transition(.opacity)
             }
 
+            // Panel de EQ (stem o master)
+            if let eqStem = vm.eqEditingStemId {
+                EQPanelView(vm: vm, stemId: eqStem)
+                    .transition(.opacity)
+            }
+
             // Auth Modal ("ACCESO PULSO")
             if vm.showingAuthModal {
                 AuthModalView(vm: vm)

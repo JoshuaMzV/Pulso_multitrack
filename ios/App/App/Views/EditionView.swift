@@ -686,12 +686,14 @@ struct EditionMixerChannelStrip: View {
                 Color.clear
                     .frame(width: 34, height: 18)
             } else {
-                Button(action: {}) {
+                // EQ: ámbar cuando el stem tiene ecualización activa
+                let eqActive = !vm.currentSong.eq(for: stem.id).isNeutral
+                Button(action: { vm.eqEditingStemId = stem.id }) {
                     Text("EQ")
                         .font(.system(size: 9, weight: .bold))
-                        .foregroundColor(PulsoTheme.ink2)
+                        .foregroundColor(eqActive ? Color(hex: 0x111111) : PulsoTheme.ink2)
                         .frame(width: 34, height: 18)
-                        .background(PulsoTheme.raise)
+                        .background(eqActive ? PulsoTheme.amber : PulsoTheme.raise)
                         .overlay(
                             RoundedRectangle(cornerRadius: 3)
                                 .stroke(PulsoTheme.line2, lineWidth: 1)
@@ -795,13 +797,13 @@ struct MasterMixerChannelStrip: View {
                 .lineLimit(1)
                 .frame(width: 58)
 
-            // EQ Button
-            Button(action: {}) {
+            // EQ Button (master)
+            Button(action: { vm.eqEditingStemId = "master" }) {
                 Text("EQ")
                     .font(.system(size: 9, weight: .bold))
-                    .foregroundColor(PulsoTheme.ink2)
+                    .foregroundColor(vm.masterEQ.isNeutral ? PulsoTheme.ink2 : Color(hex: 0x111111))
                     .frame(width: 34, height: 18)
-                    .background(PulsoTheme.raise)
+                    .background(vm.masterEQ.isNeutral ? PulsoTheme.raise : PulsoTheme.amber)
                     .overlay(
                         RoundedRectangle(cornerRadius: 3)
                             .stroke(PulsoTheme.line2, lineWidth: 1)

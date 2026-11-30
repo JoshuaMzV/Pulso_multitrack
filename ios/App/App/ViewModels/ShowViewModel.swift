@@ -114,6 +114,11 @@ final class ShowViewModel: ObservableObject {
     }
     @Published var padActive: Bool = false
     @Published var padKey: String = "Bb"
+    /// Stem cuyo EQ se está editando ("master" para el master; nil = panel cerrado)
+    @Published var eqEditingStemId: String?
+    /// EQ del master: se guarda en el dispositivo (como la web lo guarda por salida de audio)
+    @Published var masterEQ: EQSettings = ShowViewModel.loadMasterEQ()
+    private static let masterEQKey = "pulso.masterEQ.v1"
     /// Ajuste fino de sincronía del tono en ms (positivo = melódicos antes)
     @Published var pitchSyncTrimMs: Double = MultitrackAudioEngine.shared.pitchSyncTrimMs
 
@@ -212,10 +217,21 @@ final class ShowViewModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] loaded in
                 self?.refreshDownloadedSongsCache()
-                // Con la canción activa ya sonando, preparar las demás en segundo plano
-                if loaded { self?.schedulePrewarm() }
+                // Con la canción activa ya sonando, preparar las demás en segundo plano y armar la siguiente
+                if loaded {
+                    self?.schedulePrewarm()
+                    self?.armNextIfNeeded()
+                }
             }
             .store(in: &cancellables)
+        // Cambio de canción: traspaso automático hecho por el motor, o fin sin traspaso ("Con pausa")
+        MultitrackAudioEngine.shared.onAutoAdvance = { [weak self] in
+            self?.adoptAutoAdvancedSong()
+        }
+        MultitrackAudioEngine.shared.onSongEnded = { [weak self] in
+            self?.handleSongEnded()
+        }
+        MultitrackAudioEngine.shared.setMasterEQ(masterEQ)
         self.loadSong(MockSongData.song1)
         self.checkSessionWithBackend()
         self.loadSetlistsFromBackend()
@@ -226,6 +242,31 @@ final class ShowViewModel: ObservableObject {
     }
 
     func loadSong(_ song: SongItem, checkDownload: Bool = true) {
+        let loadedSong = applySongState(song)
+        self.currentSeconds = 0.0
+        stopPositionTimer()
+        musicalPosition.update(0)
+        self.activeSectionIndex = 0
+        self.isPlaying = false
+
+        // Cargar pistas en el motor nativo multitrack (la precarga se pausa y se reanuda al terminar)
+        prewarmTask?.cancel()
+        // El tono guardado de la canción se aplica cuando el motor termina de cargarla
+        MultitrackAudioEngine.shared.setTranspose(semitones: transposeSemitones)
+        syncLoopRegion()
+        MultitrackAudioEngine.shared.loadSongTracks(
+            folderName: loadedSong.folderName,
+            stems: loadedSong.stems,
+            duration: loadedSong.durationSeconds,
+            eq: loadedSong.eqByStem
+        )
+        loadSongDownloadCheck(loadedSong, checkDownload: checkDownload)
+    }
+
+    /// Estado de UI de una canción (secciones, stems, tono, posición en el setlist), sin tocar el audio.
+    /// Lo usan la carga normal y la adopción tras un traspaso automático.
+    @discardableResult
+    private func applySongState(_ song: SongItem) -> SongItem {
         var loadedSong = song
 
         // Asegurar que las secciones y stems nunca estén vacíos
@@ -259,11 +300,6 @@ final class ShowViewModel: ObservableObject {
         self.currentSong = loadedSong
         self.stems = loadedSong.stems
         self.padKey = loadedSong.transposeKey.map(MusicalKey.root(of:)) ?? MusicalKey.root(of: loadedSong.key)
-        self.currentSeconds = 0.0
-        stopPositionTimer()
-        musicalPosition.update(0)
-        self.activeSectionIndex = 0
-        self.isPlaying = false
 
         let idx = setlist.songs.firstIndex(where: { $0.id == loadedSong.id }) ?? 0
         setlist.currentIndex = idx
@@ -272,17 +308,10 @@ final class ShowViewModel: ObservableObject {
         } else {
             nextSong = nil
         }
+        return loadedSong
+    }
 
-        // Cargar pistas en el motor nativo multitrack (la precarga se pausa y se reanuda al terminar)
-        prewarmTask?.cancel()
-        // El tono guardado de la canción se aplica cuando el motor termina de cargarla
-        MultitrackAudioEngine.shared.setTranspose(semitones: transposeSemitones)
-        syncLoopRegion()
-        MultitrackAudioEngine.shared.loadSongTracks(
-            folderName: loadedSong.folderName,
-            stems: loadedSong.stems,
-            duration: loadedSong.durationSeconds
-        )
+    private func loadSongDownloadCheck(_ loadedSong: SongItem, checkDownload: Bool) {
 
         // Si la canción no tiene stems descargados localmente, descargarlos automáticamente.
         // Se decide por disco: hasLoadedTracks siempre es false aquí porque la carga del motor es asíncrona,
@@ -382,6 +411,87 @@ final class ShowViewModel: ObservableObject {
         let currentMode = setlist.songs[idx].transition
         let nextIdx = (modes.firstIndex(of: currentMode)! + 1) % modes.count
         setlist.songs[idx].transition = modes[nextIdx]
+        // Si cambió el modo de la canción activa, rearmar (o desarmar) la siguiente
+        if songId == currentSong.id {
+            currentSong.transition = modes[nextIdx]
+            armNextIfNeeded()
+        }
+    }
+
+    // MARK: - EQ
+
+    /// EQ actual de un stem (o del master)
+    func eqSettings(for stemId: String) -> EQSettings {
+        stemId == "master" ? masterEQ : currentSong.eq(for: stemId)
+    }
+
+    /// Aplica en vivo y guarda en la canción (`song.mix[stem].eq`, mismo formato que la web).
+    /// Se sube al servidor con el botón Guardar del setlist.
+    func setEQ(_ settings: EQSettings, for stemId: String) {
+        let clean = settings.clamped()
+        if stemId == "master" {
+            masterEQ = clean
+            MultitrackAudioEngine.shared.setMasterEQ(clean)
+            if let data = try? JSONEncoder().encode(clean) {
+                UserDefaults.standard.set(data, forKey: Self.masterEQKey)
+            }
+            return
+        }
+        var entry = currentSong.mix[stemId] ?? SongMixEntry()
+        entry.eq = clean
+        currentSong.mix[stemId] = entry
+        if let idx = setlist.songs.firstIndex(where: { $0.id == currentSong.id }) {
+            setlist.songs[idx].mix[stemId] = entry
+        }
+        MultitrackAudioEngine.shared.setStemEQ(stemId: stemId, settings: clean)
+    }
+
+    func resetEQ(for stemId: String) {
+        setEQ(EQSettings.neutral(master: stemId == "master"), for: stemId)
+    }
+
+    private static func loadMasterEQ() -> EQSettings {
+        guard let data = UserDefaults.standard.data(forKey: masterEQKey),
+              let saved = try? JSONDecoder().decode(EQSettings.self, from: data),
+              saved.bands.count == 6 else { return EQSettings.neutral(master: true) }
+        return saved.clamped()
+    }
+
+    // MARK: - Cambio de canción automático
+
+    /// Arma en el motor la siguiente canción si el modo de la actual es "Al terminar" o "Traslape".
+    /// Con "Con pausa", loop activo o la siguiente sin descargar, se desarma.
+    func armNextIfNeeded() {
+        let engine = MultitrackAudioEngine.shared
+        let mode = setlist.songs.first(where: { $0.id == currentSong.id })?.transition ?? currentSong.transition
+        guard engine.hasLoadedTracks, !loopSection, mode != .stop,
+              let next = nextSong, !next.stems.isEmpty, isSongDownloaded(next) else {
+            engine.cancelNext()
+            return
+        }
+        let semitones = next.transposeKey.map { MusicalKey.offset(from: next.key, to: $0) } ?? 0
+        engine.prepareNext(folderName: next.folderName, stems: next.stems, eq: next.eqByStem,
+                           semitones: semitones, fades: mode == .overlap)
+    }
+
+    /// El motor ya hizo el traspaso de audio: actualizar la UI a la nueva canción sin recargar pistas
+    private func adoptAutoAdvancedSong() {
+        guard let next = nextSong else { return }
+        applySongState(next)
+        musicalPosition.update(0)
+        activeSectionIndex = 0
+        loopSection = false
+        refreshDownloadedSongsCache()
+        armNextIfNeeded()
+    }
+
+    /// La canción terminó sin traspaso: "Con pausa" (o siguiente no lista) pasa a la siguiente y espera Play
+    private func handleSongEnded() {
+        if let next = nextSong {
+            loadSong(next)
+        } else {
+            stop()
+        }
     }
 
     func addSection(name: String, colorHex: String = "#3B82F6", startBar: Int? = nil, lengthBars: Int = 8) {
@@ -486,6 +596,8 @@ final class ShowViewModel: ObservableObject {
     func toggleLoop() {
         loopSection.toggle()
         syncLoopRegion()
+        // Con loop activo no hay traspaso automático (igual que en la web)
+        armNextIfNeeded()
     }
 
     /// Con el loop activo, el motor repite la sección actual a nivel de muestra (sin temporizador ni seek)
@@ -1054,7 +1166,9 @@ final class ShowViewModel: ObservableObject {
         guard isPlaying else { return }
         let nowSec = currentSeconds
 
-        if nowSec >= currentSong.durationSeconds {
+        // Con pistas cargadas el fin de canción lo decide el motor (traspaso u onSongEnded); esto es solo
+        // el respaldo de la simulación sin audio
+        if nowSec >= currentSong.durationSeconds && !MultitrackAudioEngine.shared.hasLoadedTracks {
             stop()
             return
         }
