@@ -1108,18 +1108,22 @@ private struct LiveMeter: View {
 /// Igual que la web: tocar selecciona y salta; arrastrar el cuerpo mueve la sección; con la sección
 /// seleccionada aparecen tiradores en los bordes para cambiar su tamaño; pulsación larga la elimina.
 /// Todo se ajusta a compases enteros y, al soltar, las secciones se ordenan por posición.
+/// Tipo de arrastre sobre una sección. Tipos internos (no `private`) y sin `some` en las firmas: el
+/// runtime de Swift de iOS 16 no puede resolver tipos opacos cuya firma incluye tipos privados cuando la
+/// app se compila con un Xcode reciente, y la app se cerraba al abrir Edición (señal 11).
+enum ArrangerEditMode { case move, left, right }
+
+struct ArrangerLiveEdit {
+    let id: Int
+    var startBar: Int
+    var lengthBars: Int
+}
+
 struct ArrangerSectionsBand: View {
     @ObservedObject var vm: ShowViewModel
     @State private var selectedId: Int?
-    @State private var live: LiveEdit?
+    @State private var live: ArrangerLiveEdit?
     @State private var pendingDelete: SectionItem?
-
-    private enum Mode { case move, left, right }
-    private struct LiveEdit {
-        let id: Int
-        var startBar: Int
-        var lengthBars: Int
-    }
 
     var body: some View {
         let _ = CrashDiagnostics.markOnce("Dibujo: banda de secciones")
@@ -1154,7 +1158,7 @@ struct ArrangerSectionsBand: View {
         }
     }
 
-    private func sectionChip(_ sec: SectionItem, barWidth: CGFloat) -> some View {
+    private func sectionChip(_ sec: SectionItem, barWidth: CGFloat) -> AnyView {
         let edit = (live?.id == sec.id) ? live : nil
         let start = edit?.startBar ?? sec.startBar
         let length = edit?.lengthBars ?? sec.lengthBars
@@ -1162,7 +1166,7 @@ struct ArrangerSectionsBand: View {
         let isSelected = selectedId == sec.id
         let isPlaying = vm.activeSectionIndex == sec.id
 
-        return ZStack {
+        return AnyView(ZStack {
             RoundedRectangle(cornerRadius: 4)
                 .fill(sec.color.opacity(isSelected ? 0.4 : 0.25))
                 .overlay(
@@ -1197,25 +1201,26 @@ struct ArrangerSectionsBand: View {
         }
         .onLongPressGesture(minimumDuration: 0.7) { pendingDelete = sec }
         .gesture(dragGesture(sec, mode: .move, barWidth: barWidth))
-        .zIndex(isSelected ? 1 : 0)
+        .zIndex(isSelected ? 1 : 0))
     }
 
-    private func resizeHandle(_ sec: SectionItem, mode: Mode, barWidth: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: 2)
+    private func resizeHandle(_ sec: SectionItem, mode: ArrangerEditMode, barWidth: CGFloat) -> AnyView {
+        AnyView(RoundedRectangle(cornerRadius: 2)
             .fill(PulsoTheme.amber)
             .frame(width: 6, height: 16)
             .padding(.horizontal, 2)
             .frame(width: 14, height: 22)
             .contentShape(Rectangle())
-            .highPriorityGesture(dragGesture(sec, mode: mode, barWidth: barWidth))
+            .highPriorityGesture(dragGesture(sec, mode: mode, barWidth: barWidth)))
     }
 
-    private func dragGesture(_ sec: SectionItem, mode: Mode, barWidth: CGFloat) -> some Gesture {
+    private func dragGesture(_ sec: SectionItem, mode: ArrangerEditMode,
+                             barWidth: CGFloat) -> _EndedGesture<_ChangedGesture<DragGesture>> {
         DragGesture(minimumDistance: 4)
             .onChanged { value in
                 let delta = Int((value.translation.width / max(1, barWidth)).rounded())
                 let end = sec.startBar + sec.lengthBars
-                var edit = LiveEdit(id: sec.id, startBar: sec.startBar, lengthBars: sec.lengthBars)
+                var edit = ArrangerLiveEdit(id: sec.id, startBar: sec.startBar, lengthBars: sec.lengthBars)
                 switch mode {
                 case .move:
                     edit.startBar = max(1, sec.startBar + delta)
