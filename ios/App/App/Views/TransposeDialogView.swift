@@ -80,7 +80,7 @@ struct TransposeDialogView: View {
                                     .font(.system(size: 8, weight: .heavy, design: .monospaced))
                                     .opacity(isOriginal ? 1 : 0.6)
                             }
-                            .foregroundColor(isSel ? Color(hex: 0x111111) : (isOriginal ? PulsoTheme.amber : PulsoTheme.textLight))
+                            .foregroundColor(isSel ? PulsoTheme.onAmber : (isOriginal ? PulsoTheme.amber : PulsoTheme.textLight))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 9)
                             .background(isSel ? PulsoTheme.amber : PulsoTheme.panel)

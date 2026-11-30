@@ -4,6 +4,7 @@ import SwiftUI
 struct ModernShowView: View {
     @ObservedObject var vm: ShowViewModel
     @State private var showingPadDialog = false
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
@@ -141,7 +142,7 @@ struct ModernShowView: View {
                                 .foregroundColor(PulsoTheme.amber)
                                 .frame(minWidth: 36, minHeight: 36)
                                 .padding(.horizontal, vm.displayKey.count > 2 ? 4 : 0)
-                                .background(vm.isTransposed ? PulsoTheme.amber.opacity(0.18) : Color.black.opacity(0.5))
+                                .background(vm.isTransposed ? PulsoTheme.amber.opacity(0.18) : PulsoTheme.well)
                                 .overlay(
                                     RoundedRectangle(cornerRadius: PulsoTheme.radSm)
                                         .stroke(vm.isTransposed ? PulsoTheme.amber : PulsoTheme.border, lineWidth: 1)
@@ -152,7 +153,7 @@ struct ModernShowView: View {
                                     if vm.isTransposed {
                                         Text("\(vm.transposeSemitones > 0 ? "+" : "")\(vm.transposeSemitones)")
                                             .font(.system(size: 8, weight: .heavy, design: .monospaced))
-                                            .foregroundColor(Color(hex: 0x111111))
+                                            .foregroundColor(PulsoTheme.onAmber)
                                             .padding(.horizontal, 3)
                                             .background(PulsoTheme.amber)
                                             .cornerRadius(3)
@@ -186,21 +187,21 @@ struct ModernShowView: View {
                             .foregroundColor(PulsoTheme.textLight)
                             .lineLimit(1)
 
-                        let nextSec = vm.currentSong.sections.indices.contains(vm.activeSectionIndex + 1) ?
-                            vm.currentSong.sections[vm.activeSectionIndex + 1] : nil
-                        if let n = nextSec {
-                            Text("SIGUIENTE: \(n.name)")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundColor(PulsoTheme.textLight.opacity(0.8))
+                        // "→ SIGUE VERSO" / "→ FIN", como la web
+                        TimelineView(.animation(minimumInterval: 0.25, paused: !vm.isPlaying)) { _ in
+                            Text(vm.nextSectionLabel(at: vm.currentSeconds))
                         }
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(PulsoTheme.textLight.opacity(0.8))
                     }
 
                     Spacer()
 
                     // Bottom Right (.mo-hc-bottom-right)
                     VStack(alignment: .trailing, spacing: 10) {
+                        // Cuenta regresiva de la sección actual (al terminar, pasa a medir la siguiente)
                         TimelineView(.animation(minimumInterval: 0.25, paused: !vm.isPlaying)) { _ in
-                            Text(vm.formattedRemainingTime)
+                            Text(vm.formattedSectionRemaining(at: vm.currentSeconds))
                         }
                             .font(.system(size: 48, weight: .black, design: .monospaced))
                             .foregroundColor(PulsoTheme.amber)
@@ -219,7 +220,7 @@ struct ModernShowView: View {
                                 Text("LOOP")
                                     .font(.system(size: 11, weight: .heavy))
                             }
-                            .foregroundColor(vm.loopSection ? Color(hex: 0x17140E) : PulsoTheme.teal)
+                            .foregroundColor(vm.loopSection ? PulsoTheme.onAmber : PulsoTheme.teal)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 6)
                             .background(vm.loopSection ? PulsoTheme.amber : PulsoTheme.tealDim)
@@ -241,7 +242,7 @@ struct ModernShowView: View {
                         CGFloat(vm.currentSeconds / vm.currentSong.durationSeconds) : 0
                     ZStack(alignment: .leading) {
                         Rectangle()
-                            .fill(Color.white.opacity(0.05))
+                            .fill(PulsoTheme.trackFaint)
                         Rectangle()
                             .fill(PulsoTheme.amber)
                             .frame(width: max(0, min(geo.size.width, geo.size.width * pct)))
@@ -251,25 +252,58 @@ struct ModernShowView: View {
             .frame(height: 4)
         }
         .frame(height: 280)
-        .background(
-            ZStack {
-                PulsoTheme.cardBg
-                LinearGradient(
-                    gradient: Gradient(colors: [
-                        Color(hex: 0x141414).opacity(0.95),
-                        Color(hex: 0x28190A).opacity(0.65),
-                        Color(hex: 0x141414).opacity(0.95)
-                    ]),
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-            }
-        )
+        .background(heroBackground)
         .overlay(
             RoundedRectangle(cornerRadius: PulsoTheme.radLg)
                 .stroke(PulsoTheme.border, lineWidth: 1)
         )
         .cornerRadius(PulsoTheme.radLg)
+    }
+
+    /// Fondo del cuadro: portada de la canción con el velo de la web (oscuro en escenario, crema en claro)
+    private var heroBackground: some View {
+        ZStack {
+            PulsoTheme.cardBg
+            if let url = vm.coverURL(for: vm.currentSong) {
+                AsyncImage(url: url) { phase in
+                    if case .success(let image) = phase {
+                        image
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .transition(.opacity)
+                    } else {
+                        Color.clear
+                    }
+                }
+                .id(url)
+            }
+            if colorScheme == .light {
+                // [data-theme="light"] .mo-hero-overlay
+                LinearGradient(
+                    stops: [
+                        .init(color: Color(hex: 0xFCFAF3, alpha: 0.79), location: 0.0),
+                        .init(color: Color(hex: 0xFCFAF3, alpha: 0.55), location: 0.17),
+                        .init(color: Color(hex: 0xFCFAF3, alpha: 0.24), location: 0.48),
+                        .init(color: Color(hex: 0xFCFAF3, alpha: 0.65), location: 0.79),
+                        .init(color: Color(hex: 0xFCFAF3, alpha: 0.86), location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            } else {
+                // .mo-hero-overlay: 135°, rgba(20,20,20,.9) → rgba(40,25,10,.6) → rgba(20,20,20,.9)
+                LinearGradient(
+                    stops: [
+                        .init(color: Color(hex: 0x141414, alpha: 0.9), location: 0.0),
+                        .init(color: Color(hex: 0x28190A, alpha: 0.6), location: 0.5),
+                        .init(color: Color(hex: 0x141414, alpha: 0.9), location: 1.0)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            }
+        }
+        .clipped()
     }
 
     // MARK: - 3. Arranger Carousel (.mo-arranger-carousel)
@@ -284,7 +318,7 @@ struct ModernShowView: View {
                             // Section Name (.mo-arr-top)
                             Text(sec.name)
                                 .font(.system(size: 13, weight: .black))
-                                .foregroundColor(isActive ? Color(hex: 0x111111) : PulsoTheme.textLight)
+                                .foregroundColor(isActive ? PulsoTheme.onAmber : PulsoTheme.textLight)
 
                             Spacer()
 
@@ -296,11 +330,11 @@ struct ModernShowView: View {
                             // Bar label
                             Text("C.\(sec.startBar)")
                                 .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                .foregroundColor(isActive ? Color(hex: 0x111111).opacity(0.8) : PulsoTheme.textDim)
+                                .foregroundColor(isActive ? PulsoTheme.onAmber.opacity(0.8) : PulsoTheme.textDim)
 
                             // Accent bottom line
                             Rectangle()
-                                .fill(isActive ? Color(hex: 0x111111) : sec.color)
+                                .fill(isActive ? PulsoTheme.onAmber : sec.color)
                                 .frame(height: 3)
                                 .padding(.top, 4)
                         }
@@ -452,7 +486,7 @@ struct ModernShowView: View {
                     }) {
                         Text(note)
                             .font(.system(size: 16, weight: .bold, design: .monospaced))
-                            .foregroundColor(isSel ? Color(hex: 0x111111) : PulsoTheme.textLight)
+                            .foregroundColor(isSel ? PulsoTheme.onAmber : PulsoTheme.textLight)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)
                             .background(isSel ? PulsoTheme.amber : PulsoTheme.panel)
@@ -467,7 +501,7 @@ struct ModernShowView: View {
             }) {
                 Text(vm.padActive ? "APAGAR PAD" : "ENCENDER PAD")
                     .font(.system(size: 13, weight: .black))
-                    .foregroundColor(vm.padActive ? .white : Color(hex: 0x111111))
+                    .foregroundColor(vm.padActive ? .white : PulsoTheme.onAmber)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
                     .background(vm.padActive ? PulsoTheme.red : PulsoTheme.amber)
@@ -494,7 +528,7 @@ struct ArrangerWaveformBars: View {
         HStack(alignment: .bottom, spacing: 3.5) {
             ForEach(0..<heights.count, id: \.self) { i in
                 RoundedRectangle(cornerRadius: 1.5)
-                    .fill(isActive ? Color(hex: 0x111111).opacity(0.85) : Color.white.opacity(0.85))
+                    .fill(isActive ? PulsoTheme.onAmber.opacity(0.85) : PulsoTheme.textLight.opacity(0.85))
                     .frame(width: 3.5, height: heights[i])
             }
         }

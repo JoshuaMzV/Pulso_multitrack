@@ -57,7 +57,10 @@ final class ShowViewModel: ObservableObject {
     @Published var isLoggedIn: Bool = true
     @Published var showingAuthModal: Bool = false
     @Published var showingUserDropdown: Bool = false
-    @Published var isDarkMode: Bool = true
+    /// Tema: oscuro (escenario) o claro (ensayos, paleta de la web). Se recuerda en el dispositivo.
+    @Published var isDarkMode: Bool = UserDefaults.standard.object(forKey: "pulso.darkMode") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(isDarkMode, forKey: "pulso.darkMode") }
+    }
 
     // Dialogs & Modals
     @Published var showingAddSongModal: Bool = false
@@ -197,6 +200,44 @@ final class ShowViewModel: ObservableObject {
     var formattedTotalDuration: String {
         let s = Int(max(0, currentSong.durationSeconds))
         return String(format: "%02d:%02d", s / 60, s % 60)
+    }
+
+    // MARK: - Cuadro principal de Show
+
+    /// Índice de la sección que suena en `seconds` (nil = fuera de todas las secciones)
+    func sectionIndex(at seconds: Double) -> Int? {
+        let bar = Int(max(0, seconds) / max(0.001, barDuration)) + 1
+        return currentSong.sections.lastIndex { bar >= $0.startBar && bar < $0.startBar + $0.lengthBars }
+    }
+
+    /// Cuenta regresiva de la sección actual, como la web: "0:11" para que termine el INTRO, luego la
+    /// siguiente sección. Fuera de las secciones, lo que falta de canción.
+    func formattedSectionRemaining(at seconds: Double) -> String {
+        let remaining: Double
+        if let idx = sectionIndex(at: seconds) {
+            let sec = currentSong.sections[idx]
+            let end = Double(sec.startBar - 1 + sec.lengthBars) * barDuration
+            remaining = min(end, currentSong.durationSeconds) - seconds
+        } else {
+            remaining = currentSong.durationSeconds - seconds
+        }
+        let total = Int(max(0, remaining.rounded(.up)))
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    /// Texto de la sección siguiente ("→ SIGUE VERSO" / "→ FIN")
+    func nextSectionLabel(at seconds: Double) -> String {
+        guard let idx = sectionIndex(at: seconds) else { return "" }
+        let next = idx + 1
+        return currentSong.sections.indices.contains(next) ? "→ SIGUE \(currentSong.sections[next].name)" : "→ FIN"
+    }
+
+    /// URL de la portada (absoluta o relativa al servidor)
+    func coverURL(for song: SongItem) -> URL? {
+        guard let raw = song.coverUrl?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else { return nil }
+        if let absolute = URL(string: raw), absolute.scheme != nil { return absolute }
+        guard let base = URL(string: BackendAPIService.shared.baseURL) else { return nil }
+        return URL(string: raw.replacingOccurrences(of: " ", with: "%20"), relativeTo: base)?.absoluteURL
     }
 
     var formattedRemainingTime: String {

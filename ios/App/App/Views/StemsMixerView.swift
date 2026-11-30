@@ -118,7 +118,7 @@ struct StemChannelStrip: View {
                 Button(action: { vm.toggleSolo(id: stem.id) }) {
                     Text("S")
                         .font(.system(size: 10, weight: .black))
-                        .foregroundColor(stem.solo ? Color(hex: 0x111111) : PulsoTheme.textDim)
+                        .foregroundColor(stem.solo ? PulsoTheme.onAmber : PulsoTheme.textDim)
                         .frame(width: 24, height: 22)
                         .background(stem.solo ? PulsoTheme.amber : PulsoTheme.raise)
                         .cornerRadius(3)
@@ -159,14 +159,14 @@ struct VerticalFaderBar: View {
             ZStack(alignment: .top) {
                 // Slot track
                 RoundedRectangle(cornerRadius: 2)
-                    .fill(Color.black.opacity(0.6))
+                    .fill(PulsoTheme.well)
                     .frame(width: 4, height: totalHeight)
                     .position(x: geo.size.width / 2, y: totalHeight / 2)
 
                 // 0 dB center reference line
                 let zeroY = totalHeight * (1.0 - CGFloat(60.0 / 70.0))
                 Rectangle()
-                    .fill(Color.white.opacity(0.35))
+                    .fill(PulsoTheme.textLight.opacity(0.35))
                     .frame(width: 16, height: 1)
                     .position(x: geo.size.width / 2, y: zeroY)
 

@@ -10,7 +10,7 @@ struct UserDropdownView: View {
             HStack(spacing: 8) {
                 Text(vm.currentUser.avatar)
                     .font(.system(size: 11, weight: .black))
-                    .foregroundColor(Color(hex: 0x111111))
+                    .foregroundColor(PulsoTheme.onAmber)
                     .frame(width: 28, height: 28)
                     .background(PulsoTheme.amber)
                     .cornerRadius(14)

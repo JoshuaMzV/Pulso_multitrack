@@ -23,7 +23,7 @@ struct EQPanelView: View {
                 header
                 EQResponseCurve(settings: settings)
                     .frame(height: 110)
-                    .background(Color.black.opacity(0.45))
+                    .background(PulsoTheme.well)
                     .cornerRadius(6)
                     .opacity(settings.bypass ? 0.4 : 1)
 
@@ -61,7 +61,7 @@ struct EQPanelView: View {
             Button(action: { update { $0.bypass.toggle() } }) {
                 Text(settings.bypass ? "BYPASS" : "ACTIVO")
                     .font(.system(size: 10, weight: .heavy, design: .monospaced))
-                    .foregroundColor(settings.bypass ? PulsoTheme.textDim : Color(hex: 0x111111))
+                    .foregroundColor(settings.bypass ? PulsoTheme.textDim : PulsoTheme.onAmber)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .background(settings.bypass ? PulsoTheme.raise : PulsoTheme.amber)

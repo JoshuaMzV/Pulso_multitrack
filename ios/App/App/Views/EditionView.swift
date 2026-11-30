@@ -138,7 +138,7 @@ struct EditionView: View {
                                         .foregroundColor(isActive ? PulsoTheme.amber : PulsoTheme.textDim)
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 2)
-                                        .background(Color.black.opacity(0.6))
+                                        .background(PulsoTheme.well)
                                         .overlay(
                                             RoundedRectangle(cornerRadius: 3)
                                                 .stroke(PulsoTheme.line2, lineWidth: 1)
@@ -222,7 +222,7 @@ struct EditionView: View {
                     // Avatar
                     Text(vm.currentUser.avatar)
                         .font(.system(size: 11, weight: .black))
-                        .foregroundColor(Color(hex: 0x111111))
+                        .foregroundColor(PulsoTheme.onAmber)
                         .frame(width: 28, height: 28)
                         .background(PulsoTheme.amber)
                         .cornerRadius(14)
@@ -277,7 +277,7 @@ struct EditionView: View {
                             .foregroundColor(PulsoTheme.amber)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
-                            .background(vm.isTransposed ? PulsoTheme.amber.opacity(0.18) : Color.black.opacity(0.6))
+                            .background(vm.isTransposed ? PulsoTheme.amber.opacity(0.18) : PulsoTheme.well)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 4)
                                     .stroke(vm.isTransposed ? PulsoTheme.amber : PulsoTheme.line2, lineWidth: 1)
@@ -364,7 +364,7 @@ struct EditionView: View {
                 // Arranger Sections Band (.tl-band de Pulso Web)
                 arrangerSectionsBandView
                     .frame(height: 26)
-                    .background(Color(hex: 0x1A1714))
+                    .background(PulsoTheme.panel2)
                     .border(PulsoTheme.line, width: 0.5)
 
                 // Time Ruler (Bars 1, 5, 9, 13, ...)
@@ -615,7 +615,7 @@ struct TimelineTrackRow: View {
             // Monochrome Gray Waveform representation (fills entire lane)
             ZStack {
                 // Background of lane
-                Color.black.opacity(0.4)
+                PulsoTheme.well
 
                 // Real audio waveform or flat line for silence
                 RealWaveformLaneView(peaks: peaks)
@@ -643,7 +643,7 @@ struct RealWaveformLaneView: View {
             var baseline = Path()
             baseline.move(to: CGPoint(x: 0, y: midY))
             baseline.addLine(to: CGPoint(x: size.width, y: midY))
-            context.stroke(baseline, with: .color(Color(hex: 0x8C9298).opacity(0.35)), lineWidth: 1.0)
+            context.stroke(baseline, with: .color(PulsoTheme.waveform.opacity(0.35)), lineWidth: 1.0)
 
             guard !peaks.isEmpty else { return }
 
@@ -659,7 +659,7 @@ struct RealWaveformLaneView: View {
                     wavePath.addLine(to: CGPoint(x: x, y: midY + amp))
                 }
             }
-            context.stroke(wavePath, with: .color(Color(hex: 0x8C9298)), lineWidth: 1.0)
+            context.stroke(wavePath, with: .color(PulsoTheme.waveform), lineWidth: 1.0)
         }
     }
 }
@@ -691,7 +691,7 @@ struct EditionMixerChannelStrip: View {
                 Button(action: { vm.eqEditingStemId = stem.id }) {
                     Text("EQ")
                         .font(.system(size: 9, weight: .bold))
-                        .foregroundColor(eqActive ? Color(hex: 0x111111) : PulsoTheme.ink2)
+                        .foregroundColor(eqActive ? PulsoTheme.onAmber : PulsoTheme.ink2)
                         .frame(width: 34, height: 18)
                         .background(eqActive ? PulsoTheme.amber : PulsoTheme.raise)
                         .overlay(
@@ -758,7 +758,7 @@ struct EditionMixerChannelStrip: View {
                     Button(action: { vm.toggleSolo(id: stem.id) }) {
                         Text("S")
                             .font(.system(size: 9, weight: .black))
-                            .foregroundColor(stem.solo ? Color(hex: 0x111111) : PulsoTheme.textDim)
+                            .foregroundColor(stem.solo ? PulsoTheme.onAmber : PulsoTheme.textDim)
                             .frame(width: 22, height: 18)
                             .background(stem.solo ? PulsoTheme.amber : PulsoTheme.raise)
                             .cornerRadius(3)
@@ -801,7 +801,7 @@ struct MasterMixerChannelStrip: View {
             Button(action: { vm.eqEditingStemId = "master" }) {
                 Text("EQ")
                     .font(.system(size: 9, weight: .bold))
-                    .foregroundColor(vm.masterEQ.isNeutral ? PulsoTheme.ink2 : Color(hex: 0x111111))
+                    .foregroundColor(vm.masterEQ.isNeutral ? PulsoTheme.ink2 : PulsoTheme.onAmber)
                     .frame(width: 34, height: 18)
                     .background(vm.masterEQ.isNeutral ? PulsoTheme.raise : PulsoTheme.amber)
                     .overlay(
@@ -1066,7 +1066,7 @@ private struct LiveMeter: View {
                 let x = CGFloat(c) * (barW + colGap)
                 // Fondo minimalista sutil
                 let bgRect = CGRect(x: x, y: 0, width: barW, height: h)
-                context.fill(Path(roundedRect: bgRect, cornerRadius: 1.5), with: .color(Color.white.opacity(0.06)))
+                context.fill(Path(roundedRect: bgRect, cornerRadius: 1.5), with: .color(PulsoTheme.trackFaint))
 
                 let fillH = max(0, min(h, h * CGFloat(level)))
                 if fillH > 0.5 {
