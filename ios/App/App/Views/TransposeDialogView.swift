@@ -48,6 +48,22 @@ struct TransposeDialogView: View {
                 }
                 .font(.system(size: 11, weight: .bold, design: .monospaced))
 
+                // Límite acordado: ±1–4 limpio; ±5–6 solo para ensayo
+                if abs(vm.transposeSemitones) >= 5 {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 10))
+                        Text("CALIDAD REDUCIDA: ±5–6 semitonos cambia notablemente el timbre. Recomendado para ensayo.")
+                            .font(.system(size: 9, weight: .bold))
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundColor(PulsoTheme.amber)
+                    .padding(8)
+                    .background(PulsoTheme.amber.opacity(0.12))
+                    .cornerRadius(4)
+                }
+
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
                     ForEach(notes, id: \.self) { note in
                         let isSel = vm.soundingRootKey == note

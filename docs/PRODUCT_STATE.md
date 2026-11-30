@@ -14,7 +14,7 @@ Actualizado: 2026-11-03.
 - Pads continuos actuales sintetizados, selección manual de nota y seguimiento de canción.
 - Servidor local con autenticación SQLite, grupos, catálogo, importación ZIP/FLAC y setlists.
 - Proyecto Capacitor para Android/iOS. Desarrollo y comprobaciones web en PC.
-- iOS nativo (SwiftUI + AVAudioEngine): motor multitrack sample-locked con caché PCM `.caf`, descargas en cola desde el servidor, precarga en segundo plano y transposición en tiempo real con `AVAudioUnitTimePitch` en el grafo (tempo conservado; click, guía y batería excluidos; latencia medida con un motor offline y compensada adelantando el bus melódico) y loop de sección exacto a nivel de muestra dentro del lector del deck. El tono se guarda como `transposeKey`, igual que en la web. Calidad y consumo de CPU de la transposición pendientes de validar de oído en iPad con iOS 16.
+- iOS nativo (SwiftUI + AVAudioEngine): motor multitrack sample-locked con caché PCM `.caf`, descargas en cola desde el servidor, precarga en segundo plano y transposición en tiempo real con Signalsmith Stretch vendorizado en `ios/App/App/Vendor/signalsmith` (misma librería que la web; tempo conservado; formantes preservados; click, guía y batería excluidos; procesado dentro del callback del deck con la latencia exacta que informa la librería; protección suave contra saturación). Límites acordados: ±1–4 semitonos limpio, ±5–6 con aviso de calidad reducida y loop de sección exacto a nivel de muestra dentro del lector del deck. El tono se guarda como `transposeKey`, igual que en la web. Calidad y consumo de CPU de la transposición pendientes de validar de oído en iPad con iOS 16.
 
 ## Pendiente o propuesta
 
