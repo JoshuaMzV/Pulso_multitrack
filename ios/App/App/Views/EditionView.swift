@@ -1105,25 +1105,39 @@ private struct LiveMeter: View {
 
 // MARK: - Banda de secciones editable (arranger)
 
-/// Igual que la web: tocar selecciona y salta; arrastrar el cuerpo mueve la sección; con la sección
-/// seleccionada aparecen tiradores en los bordes para cambiar su tamaño; pulsación larga la elimina.
-/// Todo se ajusta a compases enteros y, al soltar, las secciones se ordenan por posición.
-/// Tipo de arrastre sobre una sección. Tipos internos (no `private`) y sin `some` en las firmas: el
-/// runtime de Swift de iOS 16 no puede resolver tipos opacos cuya firma incluye tipos privados cuando la
-/// app se compila con un Xcode reciente, y la app se cerraba al abrir Edición (señal 11).
+/// Tipo de arrastre sobre una sección
 enum ArrangerEditMode { case move, left, right }
 
+/// Edición en curso (vista previa mientras se arrastra)
 struct ArrangerLiveEdit {
     let id: Int
     var startBar: Int
     var lengthBars: Int
 }
 
+/// Igual que la web: tocar selecciona y salta; arrastrar el cuerpo mueve la sección; con la sección
+/// seleccionada, arrastrar cerca de un borde cambia su tamaño; pulsación larga la elimina. Todo se ajusta
+/// a compases enteros y, al soltar, las secciones se ordenan por posición.
+///
+/// Se dibuja con un `Canvas` y un único `DragGesture`, el mismo patrón que la regla de compases: la versión
+/// con `ForEach` + gestos por sección dentro del `GeometryReader` cerraba la app en iOS 16 (el runtime no
+/// resolvía el tipo genérico de esas vistas, señal 11 en `swift_getTypeByMangledNameInContext`).
 struct ArrangerSectionsBand: View {
     @ObservedObject var vm: ShowViewModel
     @State private var selectedId: Int?
     @State private var live: ArrangerLiveEdit?
-    @State private var pendingDelete: SectionItem?
+    @State private var pendingDeleteId: Int?
+
+    // Estado del gesto en curso
+    @State private var gestureActive = false
+    @State private var origin: SectionItem?
+    @State private var mode: ArrangerEditMode = .move
+    @State private var didMove = false
+    @State private var consumedByLongPress = false
+    @State private var longPressWork: DispatchWorkItem?
+
+    /// Distancia al borde (pt) que cuenta como tirador cuando la sección está seleccionada
+    private let handleZone: CGFloat = 14
 
     var body: some View {
         let _ = CrashDiagnostics.markOnce("Dibujo: banda de secciones")
@@ -1131,116 +1145,176 @@ struct ArrangerSectionsBand: View {
             let totBars = max(1, CGFloat(vm.timelineBarSpan))
             let barWidth = max(0.5, geo.size.width / totBars)
 
-            ZStack(alignment: .leading) {
-                // Tocar fuera de las secciones quita la selección
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture { selectedId = nil }
-
-                // Por índice, no con enumerated(): el tipo de sus elementos no se resuelve en el runtime
-                // de iOS 16 dentro de este closure y la app se cerraba (señal 11)
-                ForEach(vm.currentSong.sections.indices, id: \.self) { index in
-                    sectionChip(vm.currentSong.sections[index], barWidth: barWidth)
-                }
+            Canvas { context, size in
+                drawSections(context: context, size: size, barWidth: barWidth)
             }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in handleChanged(value, barWidth: barWidth) }
+                    .onEnded { value in handleEnded(value) }
+            )
         }
-        .confirmationDialog(
-            "¿Eliminar sección \"\(pendingDelete?.name ?? "")\"?",
-            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
-            titleVisibility: .visible
-        ) {
+        .alert("¿Eliminar sección?", isPresented: Binding(
+            get: { pendingDeleteId != nil },
+            set: { if !$0 { pendingDeleteId = nil } }
+        )) {
             Button("Eliminar", role: .destructive) {
-                if let sec = pendingDelete {
-                    vm.removeSection(id: sec.id)
+                if let id = pendingDeleteId {
+                    vm.removeSection(id: id)
                     selectedId = nil
                 }
-                pendingDelete = nil
+                pendingDeleteId = nil
             }
-            Button("Cancelar", role: .cancel) { pendingDelete = nil }
+            Button("Cancelar", role: .cancel) { pendingDeleteId = nil }
+        } message: {
+            Text(vm.currentSong.sections.first(where: { $0.id == pendingDeleteId })?.name ?? "")
         }
     }
 
-    private func sectionChip(_ sec: SectionItem, barWidth: CGFloat) -> AnyView {
-        let edit = (live?.id == sec.id) ? live : nil
-        let start = edit?.startBar ?? sec.startBar
-        let length = edit?.lengthBars ?? sec.lengthBars
-        let width = max(barWidth, CGFloat(length) * barWidth)
-        let isSelected = selectedId == sec.id
-        let isPlaying = vm.activeSectionIndex == sec.id
+    // MARK: Dibujo
 
-        return AnyView(ZStack {
-            RoundedRectangle(cornerRadius: 4)
-                .fill(sec.color.opacity(isSelected ? 0.4 : 0.25))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 4)
-                        .stroke(isSelected ? PulsoTheme.amber : (isPlaying ? PulsoTheme.textLight : sec.color.opacity(0.8)),
-                                lineWidth: isSelected || isPlaying ? 1.5 : 1)
-                )
+    /// Inicio y largo de una sección, con la vista previa del arrastre aplicada
+    private func bounds(of sec: SectionItem) -> (start: Int, length: Int) {
+        if let edit = live, edit.id == sec.id { return (edit.startBar, edit.lengthBars) }
+        return (sec.startBar, sec.lengthBars)
+    }
 
-            Text(width > 48 ? sec.name : sec.shortName)
-                .font(.system(size: width > 48 ? 9 : 9.5, weight: .black, design: .monospaced))
+    private func rect(for sec: SectionItem, barWidth: CGFloat, height: CGFloat) -> CGRect {
+        let b = bounds(of: sec)
+        let x = CGFloat(max(0, b.start - 1)) * barWidth
+        let w = max(barWidth, CGFloat(b.length) * barWidth)
+        return CGRect(x: x, y: 2, width: w, height: max(4, height - 4))
+    }
+
+    private func drawSections(context: GraphicsContext, size: CGSize, barWidth: CGFloat) {
+        let sections = vm.currentSong.sections
+        // La seleccionada se dibuja al final para que quede encima
+        let order = sections.indices.sorted { a, b in
+            (sections[a].id == selectedId ? 1 : 0) < (sections[b].id == selectedId ? 1 : 0)
+        }
+        for index in order {
+            let sec = sections[index]
+            let r = rect(for: sec, barWidth: barWidth, height: size.height)
+            let isSelected = sec.id == selectedId
+            let isPlaying = vm.activeSectionIndex == sec.id
+            let shape = Path(roundedRect: r, cornerRadius: 4)
+
+            context.fill(shape, with: .color(sec.color.opacity(isSelected ? 0.4 : 0.25)))
+            let strokeColor: Color = isSelected ? PulsoTheme.amber : (isPlaying ? PulsoTheme.textLight : sec.color.opacity(0.8))
+            context.stroke(shape, with: .color(strokeColor), lineWidth: isSelected || isPlaying ? 1.5 : 1)
+
+            let label = r.width > 48 ? sec.name : sec.shortName
+            let text = Text(label)
+                .font(.system(size: r.width > 48 ? 9 : 9.5, weight: .black, design: .monospaced))
                 .foregroundColor(sec.color)
-                .lineLimit(1)
-                .padding(.horizontal, isSelected ? 10 : 2)
+            context.draw(context.resolve(text), at: CGPoint(x: r.midX, y: r.midY), anchor: .center)
 
-            // Tiradores de tamaño (solo con la sección seleccionada)
+            // Tiradores de tamaño en los bordes de la seleccionada
             if isSelected {
-                HStack {
-                    resizeHandle(sec, mode: .left, barWidth: barWidth)
-                    Spacer(minLength: 0)
-                    resizeHandle(sec, mode: .right, barWidth: barWidth)
-                }
+                let handleH = min(16, r.height - 4)
+                let left = CGRect(x: r.minX + 3, y: r.midY - handleH / 2, width: 4, height: handleH)
+                let right = CGRect(x: r.maxX - 7, y: r.midY - handleH / 2, width: 4, height: handleH)
+                context.fill(Path(roundedRect: left, cornerRadius: 2), with: .color(PulsoTheme.amber))
+                context.fill(Path(roundedRect: right, cornerRadius: 2), with: .color(PulsoTheme.amber))
             }
         }
-        .frame(width: width, height: 22)
-        .offset(x: CGFloat(max(0, start - 1)) * barWidth)
-        .contentShape(Rectangle())
-        .onTapGesture {
+    }
+
+    // MARK: Gesto
+
+    private func section(atX x: CGFloat, barWidth: CGFloat) -> SectionItem? {
+        let sections = vm.currentSong.sections
+        // Primero la seleccionada (está encima), luego el resto
+        if let sel = sections.first(where: { $0.id == selectedId }),
+           rect(for: sel, barWidth: barWidth, height: 26).insetBy(dx: -4, dy: 0).minX <= x,
+           x <= rect(for: sel, barWidth: barWidth, height: 26).maxX + 4 {
+            return sel
+        }
+        return sections.last { sec in
+            let r = rect(for: sec, barWidth: barWidth, height: 26)
+            return x >= r.minX && x <= r.maxX
+        }
+    }
+
+    private func handleChanged(_ value: DragGesture.Value, barWidth: CGFloat) {
+        if !gestureActive {
+            // Inicio del toque: qué sección y qué parte (cuerpo o tirador)
+            gestureActive = true
+            didMove = false
+            consumedByLongPress = false
+            origin = section(atX: value.startLocation.x, barWidth: barWidth)
+            mode = .move
+            if let sec = origin, sec.id == selectedId {
+                let r = rect(for: sec, barWidth: barWidth, height: 26)
+                if value.startLocation.x - r.minX <= handleZone {
+                    mode = .left
+                } else if r.maxX - value.startLocation.x <= handleZone {
+                    mode = .right
+                }
+            }
+            // Pulsación larga sin mover: eliminar
+            if let sec = origin {
+                let work = DispatchWorkItem {
+                    guard gestureActive, !didMove else { return }
+                    consumedByLongPress = true
+                    live = nil
+                    pendingDeleteId = sec.id
+                }
+                longPressWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.7, execute: work)
+            }
+        }
+
+        guard let sec = origin, !consumedByLongPress else { return }
+        if abs(value.translation.width) > 4 && !didMove {
+            didMove = true
+            longPressWork?.cancel()
+            selectedId = sec.id
+        }
+        guard didMove else { return }
+
+        let delta = Int((value.translation.width / max(0.5, barWidth)).rounded())
+        let end = sec.startBar + sec.lengthBars
+        var edit = ArrangerLiveEdit(id: sec.id, startBar: sec.startBar, lengthBars: sec.lengthBars)
+        switch mode {
+        case .move:
+            edit.startBar = max(1, sec.startBar + delta)
+        case .left:
+            edit.startBar = min(end - 1, max(1, sec.startBar + delta))
+            edit.lengthBars = end - edit.startBar
+        case .right:
+            edit.lengthBars = max(1, sec.lengthBars + delta)
+        }
+        live = edit
+    }
+
+    private func handleEnded(_ value: DragGesture.Value) {
+        longPressWork?.cancel()
+        longPressWork = nil
+        defer {
+            gestureActive = false
+            origin = nil
+            didMove = false
+            live = nil
+        }
+        if consumedByLongPress { return }
+
+        guard let sec = origin else {
+            // Toque fuera de las secciones: quitar la selección
+            selectedId = nil
+            return
+        }
+        if !didMove {
+            // Toque: seleccionar y saltar a la sección
             selectedId = sec.id
             if let idx = vm.currentSong.sections.firstIndex(where: { $0.id == sec.id }) {
                 vm.jumpToSection(index: idx)
             }
+            return
         }
-        .onLongPressGesture(minimumDuration: 0.7) { pendingDelete = sec }
-        .gesture(dragGesture(sec, mode: .move, barWidth: barWidth))
-        .zIndex(isSelected ? 1 : 0))
-    }
-
-    private func resizeHandle(_ sec: SectionItem, mode: ArrangerEditMode, barWidth: CGFloat) -> AnyView {
-        AnyView(RoundedRectangle(cornerRadius: 2)
-            .fill(PulsoTheme.amber)
-            .frame(width: 6, height: 16)
-            .padding(.horizontal, 2)
-            .frame(width: 14, height: 22)
-            .contentShape(Rectangle())
-            .highPriorityGesture(dragGesture(sec, mode: mode, barWidth: barWidth)))
-    }
-
-    private func dragGesture(_ sec: SectionItem, mode: ArrangerEditMode,
-                             barWidth: CGFloat) -> _EndedGesture<_ChangedGesture<DragGesture>> {
-        DragGesture(minimumDistance: 4)
-            .onChanged { value in
-                let delta = Int((value.translation.width / max(1, barWidth)).rounded())
-                let end = sec.startBar + sec.lengthBars
-                var edit = ArrangerLiveEdit(id: sec.id, startBar: sec.startBar, lengthBars: sec.lengthBars)
-                switch mode {
-                case .move:
-                    edit.startBar = max(1, sec.startBar + delta)
-                case .left:
-                    edit.startBar = min(end - 1, max(1, sec.startBar + delta))
-                    edit.lengthBars = end - edit.startBar
-                case .right:
-                    edit.lengthBars = max(1, sec.lengthBars + delta)
-                }
-                selectedId = sec.id
-                live = edit
-            }
-            .onEnded { _ in
-                if let edit = live, edit.id == sec.id {
-                    let newId = vm.updateSectionBounds(id: sec.id, startBar: edit.startBar, lengthBars: edit.lengthBars)
-                    selectedId = newId
-                }
-                live = nil
-            }
+        if let edit = live, edit.id == sec.id {
+            selectedId = vm.updateSectionBounds(id: sec.id, startBar: edit.startBar, lengthBars: edit.lengthBars)
+        }
     }
 }
