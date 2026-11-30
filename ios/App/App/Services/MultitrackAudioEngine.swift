@@ -45,15 +45,13 @@ final class MultitrackAudioEngine: ObservableObject {
     private var stemMixState: [String: (gainDb: Float, muted: Bool, solo: Bool)] = [:]
     private var masterDbValue: Float = 0.0
 
-    // Transposición: Signalsmith Stretch (misma librería que la web) procesando el bus melódico dentro del
-    // callback del deck. Un solo transpositor compartido entre canciones (se crea al primer uso).
-    private lazy var stretch: OpaquePointer? = {
-        let s = pulso_stretch_create(Self.sampleRate)
-        print("[PULSO PITCH] Signalsmith Stretch listo, latencia \(pulso_stretch_latency(s)) frames")
-        return s
-    }()
+    // Transposición: Signalsmith Stretch (misma librería que la web) procesando los stems melódicos dentro
+    // del callback del deck. Se crea por canción con un par de canales por familia de stems presente.
+    private var stretch: OpaquePointer?
     /// Latencia exacta informada por la librería (no hace falta medirla)
     private var stretchLatencyFrames: Int64 { Int64(pulso_stretch_latency(stretch)) }
+    /// Grupo de transposición por stem: −1 = directo (click, guía, batería); 0…n−1 = par de canales
+    private var pitchGroups: [Int] = []
 
     /// Ajuste fino manual de sincronía del tono en ms (positivo = melódicos antes). Se guarda en el dispositivo.
     /// Clave v2: el ajuste calibrado con el TimePitch de Apple no vale para Signalsmith.
@@ -62,7 +60,6 @@ final class MultitrackAudioEngine: ObservableObject {
 
     private var pitchSyncTrimFrames: Int64 { Int64((pitchSyncTrimMs / 1000.0 * Self.sampleRate).rounded()) }
     private var transposeSemitones: Int = 0
-    private var pitchedMask: [Bool] = []
     private var pitchWasActive = false
 
     // Loop exacto pendiente (se reaplica al cargar una canción nueva)
@@ -306,9 +303,20 @@ final class MultitrackAudioEngine: ObservableObject {
         }
         newDeck.setMasterGain(pow(10.0, masterDbValue / 20.0))
 
-        // Transposición: click, guía y batería quedan fuera del bus de tono
-        pitchedMask = stems.map { !Self.isTransposeExcluded($0) }
-        newDeck.setStretch(stretch, latency: stretchLatencyFrames, trim: pitchSyncTrimFrames)
+        // Transposición: click, guía y batería van directo; el resto se agrupa por familia (un par de
+        // canales cada una) para que el algoritmo no procese una mezcla densa de todo junto
+        let families = stems.map { Self.transposeFamily($0) }
+        let present = Array(Set(families.compactMap { $0 })).sorted()
+        pitchGroups = families.map { family in family.flatMap { present.firstIndex(of: $0) } ?? -1 }
+        // El transpositor anterior ya no se usa: el motor está detenido (teardownDeck)
+        if let old = stretch { pulso_stretch_destroy(old) }
+        stretch = present.isEmpty ? nil : pulso_stretch_create(Self.sampleRate, Int32(present.count * 2))
+        if stretch != nil {
+            let names = present.map { Self.transposeFamilyNames[$0] }.joined(separator: ", ")
+            print("[PULSO PITCH] Signalsmith Stretch: \(present.count) grupo(s) [\(names)], latencia \(stretchLatencyFrames) frames")
+        }
+        newDeck.setStretch(stretch, groups: pitchGroups, groupCount: present.count,
+                           latency: stretchLatencyFrames, trim: pitchSyncTrimFrames)
 
         guard let format = AVAudioFormat(standardFormatWithSampleRate: Self.sampleRate, channels: 2) else {
             self.isPreparingAudio = false
@@ -377,7 +385,7 @@ final class MultitrackAudioEngine: ObservableObject {
         // El cambio entre tonos distintos de 0 es continuo; al activar, el deck pre-calcula la salida
         // (outputSeek) para que entre alineado y sin hueco
         pulso_stretch_set_semitones(stretch, Float(transposeSemitones))
-        deck.setPitch(active: active, mask: pitchedMask)
+        deck.setPitch(active: active)
         pitchWasActive = active
     }
 
@@ -412,6 +420,21 @@ final class MultitrackAudioEngine: ObservableObject {
         let identity = "\(stem.id) \(stem.label) \(category)".lowercased()
         let pattern = "click|metr[oó]n|gu[ií]a|guide|talkback|drum|bater[ií]a|percusi[oó]n|kick|snare|overhead|platos?"
         return identity.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    static let transposeFamilyNames = ["bajo", "voces", "teclados/pads", "guitarras", "otros"]
+
+    /// Familia de transposición de un stem (nil = no se transpone). Separar familias evita que el algoritmo
+    /// tenga que distinguir notas de instrumentos muy distintos mezclados, que es lo que empasta el sonido.
+    nonisolated static func transposeFamily(_ stem: StemItem) -> Int? {
+        if isTransposeExcluded(stem) { return nil }
+        let identity = " \(stem.id) \(stem.label) \(stem.category) ".lowercased()
+        func has(_ pattern: String) -> Bool { identity.range(of: pattern, options: .regularExpression) != nil }
+        if has("\\bag\\b|\\beg\\b|guit|gtr") { return 3 }
+        if has("bass|bajo|\\bsub\\b") { return 0 }
+        if has("vox|\\bvoz|voces|vocal|bgv|coro|choir|\\balto\\b|soprano|tenor|\\blead\\b|\\blv\\b") { return 1 }
+        if has("key|piano|rhodes|synth|sint|\\bpad|organ|[oó]rgano|teclado|wurli") { return 2 }
+        return 4
     }
 
     // MARK: - Transporte
@@ -743,10 +766,11 @@ private final class MultitrackDeck: @unchecked Sendable {
     private let stateLockPtr: UnsafeMutablePointer<os_unfair_lock_s>
     private let peakLockPtr: UnsafeMutablePointer<os_unfair_lock_s>
 
-    // Transposición: los stems melódicos (máscara = 1) se mezclan aparte y pasan por Signalsmith Stretch
-    // dentro de este mismo callback; click, guía y batería van directo. La librería informa su latencia
-    // exacta L: la entrada se lee desde r + L y su salida coincide con el frame r del bus directo.
-    private let pitchedMask: UnsafeMutablePointer<UInt8>
+    // Transposición: los stems melódicos se mezclan por familia (un par de canales cada una) y pasan por
+    // Signalsmith Stretch dentro de este mismo callback; click, guía y batería van directo. La librería
+    // informa su latencia exacta L: la entrada se lee desde r + L y su salida coincide con el frame r.
+    /// Grupo por stem: −1 = directo; 0…n−1 = par de canales del transpositor
+    private let pitchGroupOf: UnsafeMutablePointer<Int32>
     private let appliedGains: UnsafeMutablePointer<Float>
     private let pitchActive: UnsafeMutablePointer<Int32>
     private let pitchNeedsReset: UnsafeMutablePointer<Int32>
@@ -757,13 +781,15 @@ private final class MultitrackDeck: @unchecked Sendable {
     private var pitchTrim: Int64 = 0
     /// Adelanto con que se lee el bus melódico (también lo usa el lector para no pisar datos)
     private var pitchLatency: Int64 { stretchLatency + max(0, pitchTrim) }
-    // Buffers de trabajo del bus melódico (reservados una vez; el hilo de audio no reserva memoria)
+    // Buffers de trabajo por canal (se reservan en setStretch con el motor detenido; el hilo de audio
+    // nunca reserva memoria). Canal 2g = izquierdo del grupo g, 2g+1 = derecho.
     private static let pitchScratchFrames = 16_384
     private static let pitchSliceFrames = 4_096
-    private let pitchInL: UnsafeMutablePointer<Float>
-    private let pitchInR: UnsafeMutablePointer<Float>
-    private let pitchOutL: UnsafeMutablePointer<Float>
-    private let pitchOutR: UnsafeMutablePointer<Float>
+    private var pitchGroupCount = 0
+    private var pitchInStorage: UnsafeMutablePointer<Float>?
+    private var pitchOutStorage: UnsafeMutablePointer<Float>?
+    private var pitchInPtrs: UnsafeMutablePointer<UnsafePointer<Float>?>?
+    private var pitchOutPtrs: UnsafeMutablePointer<UnsafeMutablePointer<Float>?>?
 
     // Loop exacto: los cursores del ring son una línea de tiempo "virtual" que crece siempre;
     // cada vez que el lector vuelve al inicio del loop registra un segmento (virtual → frame de canción).
@@ -820,22 +846,14 @@ private final class MultitrackDeck: @unchecked Sendable {
         self.stateLockPtr.initialize(to: os_unfair_lock_s())
         self.peakLockPtr = .allocate(capacity: 1)
         self.peakLockPtr.initialize(to: os_unfair_lock_s())
-        self.pitchedMask = .allocate(capacity: max(1, stemCount))
-        self.pitchedMask.initialize(repeating: 0, count: max(1, stemCount))
+        self.pitchGroupOf = .allocate(capacity: max(1, stemCount))
+        self.pitchGroupOf.initialize(repeating: -1, count: max(1, stemCount))
         self.appliedGains = .allocate(capacity: max(1, stemCount))
         self.appliedGains.initialize(repeating: 0, count: max(1, stemCount))
         self.pitchActive = .allocate(capacity: 1)
         self.pitchActive.initialize(to: 0)
         self.pitchNeedsReset = .allocate(capacity: 1)
         self.pitchNeedsReset.initialize(to: 1)
-        self.pitchInL = .allocate(capacity: Self.pitchScratchFrames)
-        self.pitchInR = .allocate(capacity: Self.pitchScratchFrames)
-        self.pitchOutL = .allocate(capacity: Self.pitchSliceFrames)
-        self.pitchOutR = .allocate(capacity: Self.pitchSliceFrames)
-        self.pitchInL.initialize(repeating: 0, count: Self.pitchScratchFrames)
-        self.pitchInR.initialize(repeating: 0, count: Self.pitchScratchFrames)
-        self.pitchOutL.initialize(repeating: 0, count: Self.pitchSliceFrames)
-        self.pitchOutR.initialize(repeating: 0, count: Self.pitchSliceFrames)
 
         let fmt = AVAudioFormat(standardFormatWithSampleRate: MultitrackAudioEngine.sampleRate, channels: 2)!
         self.readBuffer = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: readChunkSize)!
@@ -861,21 +879,53 @@ private final class MultitrackDeck: @unchecked Sendable {
         shutdownFlag.deallocate()
         stateLockPtr.deallocate()
         peakLockPtr.deallocate()
-        pitchedMask.deallocate()
+        pitchGroupOf.deallocate()
         appliedGains.deallocate()
         pitchActive.deallocate()
         pitchNeedsReset.deallocate()
-        pitchInL.deallocate()
-        pitchInR.deallocate()
-        pitchOutL.deallocate()
-        pitchOutR.deallocate()
+        releasePitchBuffers()
     }
 
-    /// Vincula el transpositor compartido (con el motor detenido, antes de conectar el nodo)
-    func setStretch(_ s: OpaquePointer?, latency: Int64, trim: Int64) {
+    private func releasePitchBuffers() {
+        pitchInStorage?.deallocate()
+        pitchOutStorage?.deallocate()
+        pitchInPtrs?.deallocate()
+        pitchOutPtrs?.deallocate()
+        pitchInStorage = nil
+        pitchOutStorage = nil
+        pitchInPtrs = nil
+        pitchOutPtrs = nil
+        pitchGroupCount = 0
+    }
+
+    /// Vincula el transpositor de esta canción y el grupo de cada stem (con el motor detenido, antes de
+    /// conectar el nodo): aquí se reservan los buffers por canal para que el hilo de audio no reserve nada
+    func setStretch(_ s: OpaquePointer?, groups: [Int], groupCount: Int, latency: Int64, trim: Int64) {
+        releasePitchBuffers()
         stretch = s
         stretchLatency = max(0, latency)
         pitchTrim = trim
+        for i in 0..<stemCount {
+            pitchGroupOf[i] = Int32(i < groups.count ? groups[i] : -1)
+        }
+        if s != nil && groupCount > 0 {
+            let channels = groupCount * 2
+            let inStorage = UnsafeMutablePointer<Float>.allocate(capacity: channels * Self.pitchScratchFrames)
+            inStorage.initialize(repeating: 0, count: channels * Self.pitchScratchFrames)
+            let outStorage = UnsafeMutablePointer<Float>.allocate(capacity: channels * Self.pitchSliceFrames)
+            outStorage.initialize(repeating: 0, count: channels * Self.pitchSliceFrames)
+            let inPtrs = UnsafeMutablePointer<UnsafePointer<Float>?>.allocate(capacity: channels)
+            let outPtrs = UnsafeMutablePointer<UnsafeMutablePointer<Float>?>.allocate(capacity: channels)
+            for c in 0..<channels {
+                inPtrs[c] = UnsafePointer(inStorage.advanced(by: c * Self.pitchScratchFrames))
+                outPtrs[c] = outStorage.advanced(by: c * Self.pitchSliceFrames)
+            }
+            pitchInStorage = inStorage
+            pitchOutStorage = outStorage
+            pitchInPtrs = inPtrs
+            pitchOutPtrs = outPtrs
+            pitchGroupCount = groupCount
+        }
         pitchNeedsReset.pointee = 1
     }
 
@@ -967,10 +1017,7 @@ private final class MultitrackDeck: @unchecked Sendable {
     }
 
     /// Activa/desactiva la transposición y define qué stems pasan por el bus de tono
-    func setPitch(active: Bool, mask: [Bool]) {
-        for i in 0..<stemCount {
-            pitchedMask[i] = (i < mask.count && mask[i]) ? 1 : 0
-        }
+    func setPitch(active: Bool) {
         // Al activar, pre-calcular la salida del transpositor para que entre alineado y sin hueco
         if active && pitchActive.pointee == 0 {
             pitchNeedsReset.pointee = 1
@@ -1224,26 +1271,31 @@ private final class MultitrackDeck: @unchecked Sendable {
         }
     }
 
-    /// Mezcla los stems melódicos de `count` frames desde `frame` en los buffers de entrada del transpositor.
+    /// Mezcla `count` frames desde `frame` de cada stem melódico en el par de canales de su grupo.
     /// Frames negativos (antes del inicio de la canción) quedan en silencio.
     @inline(__always)
-    private func mixPitchedInput(fromFrame frame: Int64, count: Int, offset: Int, logPeaks: Bool) {
-        let dstL = pitchInL.advanced(by: offset)
-        let dstR = pitchInR.advanced(by: offset)
-        vDSP_vclr(dstL, 1, vDSP_Length(count))
-        vDSP_vclr(dstR, 1, vDSP_Length(count))
+    private func mixPitchedInput(fromFrame frame: Int64, count: Int, logPeaks: Bool) {
+        guard let storage = pitchInStorage else { return }
+        let channels = pitchGroupCount * 2
+        for c in 0..<channels {
+            vDSP_vclr(storage.advanced(by: c * Self.pitchScratchFrames), 1, vDSP_Length(count))
+        }
         let skip = frame < 0 ? Int(min(Int64(count), -frame)) : 0
         guard skip < count else { return }
-        for i in 0..<stemCount where pitchedMask[i] == 1 {
-            mixStem(i, fromFrame: frame + Int64(skip), count: count - skip,
-                    dstL: dstL.advanced(by: skip), dstR: dstR.advanced(by: skip), logPeaks: logPeaks)
+        for i in 0..<stemCount {
+            let g = Int(pitchGroupOf[i])
+            guard g >= 0 && g < pitchGroupCount else { continue }
+            let dstL = storage.advanced(by: (2 * g) * Self.pitchScratchFrames + skip)
+            let dstR = storage.advanced(by: (2 * g + 1) * Self.pitchScratchFrames + skip)
+            mixStem(i, fromFrame: frame + Int64(skip), count: count - skip, dstL: dstL, dstR: dstR, logPeaks: logPeaks)
         }
     }
 
     /// Bus melódico transpuesto: entrada desde r + adelanto, salida alineada con el frame r (hilo de audio)
     private func renderPitchedBus(r: Int64, w: Int64, count: Int, outL: UnsafeMutablePointer<Float>,
                                   outR: UnsafeMutablePointer<Float>?, logPeaks: Bool) {
-        guard let stretch = stretch else { return }
+        guard let stretch = stretch, let inPtrs = pitchInPtrs, let outPtrs = pitchOutPtrs,
+              let outStorage = pitchOutStorage, pitchGroupCount > 0 else { return }
         let latency = stretchLatency
         let readAhead = max(0, latency + pitchTrim)
         let latencyFrames = Int(latency)
@@ -1257,19 +1309,24 @@ private final class MultitrackDeck: @unchecked Sendable {
         if pitchNeedsReset.pointee == 1 {
             // Pre-calcular la salida con la entrada previa [r + adelanto − L, r + adelanto): así el primer
             // bloque transpuesto ya sale alineado con r, sin hueco ni rampa
-            mixPitchedInput(fromFrame: r + readAhead - latency, count: latencyFrames, offset: 0, logPeaks: false)
-            pulso_stretch_output_seek(stretch, pitchInL, pitchInR, Int32(latencyFrames))
+            mixPitchedInput(fromFrame: r + readAhead - latency, count: latencyFrames, logPeaks: false)
+            pulso_stretch_output_seek(stretch, inPtrs, Int32(latencyFrames))
             pitchNeedsReset.pointee = 0
         }
 
         var done = 0
         while done < count {
             let n = min(Self.pitchSliceFrames, count - done)
-            mixPitchedInput(fromFrame: r + readAhead + Int64(done), count: n, offset: 0, logPeaks: logPeaks)
-            pulso_stretch_process(stretch, pitchInL, pitchInR, pitchOutL, pitchOutR, Int32(n))
-            vDSP_vadd(pitchOutL, 1, outL.advanced(by: done), 1, outL.advanced(by: done), 1, vDSP_Length(n))
-            if let outR = outR {
-                vDSP_vadd(pitchOutR, 1, outR.advanced(by: done), 1, outR.advanced(by: done), 1, vDSP_Length(n))
+            mixPitchedInput(fromFrame: r + readAhead + Int64(done), count: n, logPeaks: logPeaks)
+            pulso_stretch_process(stretch, inPtrs, outPtrs, Int32(n))
+            // Sumar la salida de cada grupo al bus estéreo
+            for g in 0..<pitchGroupCount {
+                let gL = outStorage.advanced(by: (2 * g) * Self.pitchSliceFrames)
+                let gR = outStorage.advanced(by: (2 * g + 1) * Self.pitchSliceFrames)
+                vDSP_vadd(gL, 1, outL.advanced(by: done), 1, outL.advanced(by: done), 1, vDSP_Length(n))
+                if let outR = outR {
+                    vDSP_vadd(gR, 1, outR.advanced(by: done), 1, outR.advanced(by: done), 1, vDSP_Length(n))
+                }
             }
             done += n
         }
@@ -1331,7 +1388,7 @@ private final class MultitrackDeck: @unchecked Sendable {
 
         // Bus directo: todos los stems, o solo los excluidos de transposición (click, guía, batería)
         for i in 0..<stemCount {
-            if pitchOn && pitchedMask[i] == 1 { continue }
+            if pitchOn && pitchGroupOf[i] >= 0 { continue }
             mixStem(i, fromFrame: r, count: count, dstL: outL, dstR: dstR, logPeaks: canLogPeaks)
         }
 

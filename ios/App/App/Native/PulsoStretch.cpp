@@ -4,57 +4,35 @@
 #include "PulsoStretch.h"
 
 #include <atomic>
-#include <cmath>
 
 struct PulsoStretch {
     signalsmith::stretch::SignalsmithStretch<float> engine;
-    double sampleRate = 44100.0;
+    int channels = 2;
 
-    // Cambios pedidos desde el hilo principal; el hilo de audio los aplica al inicio de cada bloque
+    // Cambio de tono pedido desde el hilo principal; el hilo de audio lo aplica al inicio de cada bloque
     std::atomic<float> targetSemitones{0.0f};
-    std::atomic<int> targetPreserveFormants{1};
     float appliedSemitones = 1e9f;
-    int appliedPreserveFormants = -1;
 
     void applyPendingSettings() {
         const float semitones = targetSemitones.load(std::memory_order_relaxed);
-        const int formants = targetPreserveFormants.load(std::memory_order_relaxed);
         if (semitones != appliedSemitones) {
-            // Límite de tonalidad (8 kHz): conserva algo más del timbre en los agudos, como recomienda la librería
-            engine.setTransposeSemitones(semitones, static_cast<float>(8000.0 / sampleRate));
+            // Transposición pura, como en la web: sin límite de tonalidad (desplazaba los armónicos agudos
+            // y desafinaba) y sin corrección de formantes (sobre una mezcla detecta una nota falsa y
+            // re-ecualiza todo el espectro, sonido de "bocina")
+            engine.setTransposeSemitones(semitones);
             appliedSemitones = semitones;
-        }
-        if (formants != appliedPreserveFormants) {
-            // Factor 1 + compensación de tono = mantener los formantes originales (voces menos "ardilla")
-            engine.setFormantFactor(1.0f, formants != 0);
-            appliedPreserveFormants = formants;
         }
     }
 };
 
-namespace {
-    // Adaptadores `buffer[canal][índice]` sin reservar memoria
-    struct ConstStereo {
-        const float *l;
-        const float *r;
-        const float *operator[](int c) const { return c == 0 ? l : r; }
-    };
-    struct Stereo {
-        float *l;
-        float *r;
-        float *operator[](int c) const { return c == 0 ? l : r; }
-    };
-}
-
 extern "C" {
 
-PulsoStretch *pulso_stretch_create(double sampleRate) {
+PulsoStretch *pulso_stretch_create(double sampleRate, int channels) {
     auto *stretch = new PulsoStretch();
-    stretch->sampleRate = sampleRate;
-    // Preset de calidad por defecto (bloque 120 ms) con cómputo repartido: suma un intervalo de latencia
-    // pero evita picos de CPU en el callback de audio de iPads antiguos
-    stretch->engine.presetDefault(2, static_cast<float>(sampleRate), true);
-    stretch->engine.setFormantBase(0);
+    stretch->channels = channels < 1 ? 1 : channels;
+    // Mismo preset que la versión web ("cheaper", con cómputo repartido para evitar picos de CPU)
+    stretch->engine.presetCheaper(stretch->channels, static_cast<float>(sampleRate));
+    stretch->engine.setFormantFactor(1.0f, false);
     stretch->applyPendingSettings();
     stretch->engine.reset();
     return stretch;
@@ -62,6 +40,10 @@ PulsoStretch *pulso_stretch_create(double sampleRate) {
 
 void pulso_stretch_destroy(PulsoStretch *stretch) {
     delete stretch;
+}
+
+int pulso_stretch_channels(const PulsoStretch *stretch) {
+    return stretch ? stretch->channels : 0;
 }
 
 int pulso_stretch_latency(const PulsoStretch *stretch) {
@@ -73,21 +55,16 @@ void pulso_stretch_set_semitones(PulsoStretch *stretch, float semitones) {
     if (stretch) stretch->targetSemitones.store(semitones, std::memory_order_relaxed);
 }
 
-void pulso_stretch_set_preserve_formants(PulsoStretch *stretch, int enabled) {
-    if (stretch) stretch->targetPreserveFormants.store(enabled ? 1 : 0, std::memory_order_relaxed);
+void pulso_stretch_output_seek(PulsoStretch *stretch, const float *const *inputs, int frames) {
+    if (!stretch || !inputs || frames <= 0) return;
+    stretch->applyPendingSettings();
+    stretch->engine.outputSeek(inputs, frames);
 }
 
-void pulso_stretch_output_seek(PulsoStretch *stretch, const float *inL, const float *inR, int frames) {
-    if (!stretch || frames <= 0) return;
+void pulso_stretch_process(PulsoStretch *stretch, const float *const *inputs, float *const *outputs, int frames) {
+    if (!stretch || !inputs || !outputs || frames <= 0) return;
     stretch->applyPendingSettings();
-    stretch->engine.outputSeek(ConstStereo{inL, inR}, frames);
-}
-
-void pulso_stretch_process(PulsoStretch *stretch, const float *inL, const float *inR,
-                           float *outL, float *outR, int frames) {
-    if (!stretch || frames <= 0) return;
-    stretch->applyPendingSettings();
-    stretch->engine.process(ConstStereo{inL, inR}, frames, Stereo{outL, outR}, frames);
+    stretch->engine.process(inputs, frames, outputs, frames);
 }
 
 } // extern "C"
