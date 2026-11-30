@@ -337,6 +337,13 @@ final class ShowViewModel: ObservableObject {
             }
         }
 
+        if !loadedSong.sections.isEmpty {
+            let sorted = loadedSong.sections.sorted { $0.startBar < $1.startBar }
+            loadedSong.sections = sorted.enumerated().map { index, sec in
+                SectionItem(id: index, name: sec.name, startBar: sec.startBar, lengthBars: sec.lengthBars, colorHex: sec.colorHex)
+            }
+        }
+
         musicalPosition.beatsPerBar = max(1, Int(loadedSong.timeSignature.split(separator: "/").first ?? "4") ?? 4)
         self.currentSong = loadedSong
         self.stems = loadedSong.stems

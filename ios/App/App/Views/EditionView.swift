@@ -4,7 +4,7 @@ import Combine
 /// Exact replica of `.edition-layout` from PULSO Web (Image 3)
 struct EditionView: View {
     @ObservedObject var vm: ShowViewModel
-    @State private var scrub = TimelineScrub()
+    @StateObject private var scrub = TimelineScrub()
 
     var body: some View {
         ZStack {
@@ -1110,7 +1110,7 @@ struct ArrangerSectionsBand: View {
     var body: some View {
         GeometryReader { geo in
             let totBars = max(1, CGFloat(vm.timelineBarSpan))
-            let barWidth = geo.size.width / totBars
+            let barWidth = max(0.5, geo.size.width / totBars)
 
             ZStack(alignment: .leading) {
                 // Tocar fuera de las secciones quita la selección
@@ -1118,7 +1118,7 @@ struct ArrangerSectionsBand: View {
                     .contentShape(Rectangle())
                     .onTapGesture { selectedId = nil }
 
-                ForEach(vm.currentSong.sections) { sec in
+                ForEach(Array(vm.currentSong.sections.enumerated()), id: \.offset) { _, sec in
                     sectionChip(sec, barWidth: barWidth)
                 }
             }
