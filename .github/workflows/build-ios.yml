@@ -64,3 +64,13 @@ jobs:
           name: PULSO-Multitrack-iOS-IPA
           path: build/PULSO-Multitrack.ipa
           retention-days: 14
+
+      # Símbolos de depuración del mismo build: permiten leer los reportes de cierre (.ips) del iPad
+      # con nombres de función y línea en lugar de direcciones de memoria
+      - name: Upload dSYM
+        uses: actions/upload-artifact@v4
+        with:
+          name: PULSO-Multitrack-iOS-dSYM
+          path: ios/App/build/App.xcarchive/dSYMs
+          retention-days: 14
+          if-no-files-found: warn

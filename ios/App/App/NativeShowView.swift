@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 /// Root View combining Header and Modern Show or Mixer mode
 struct PulsoRootView: View {
     @StateObject private var vm = ShowViewModel()
+    /// Reporte del cierre anterior (si lo hubo), para copiarlo y enviarlo
+    @State private var crashReport: String? = CrashDiagnostics.pendingReport
 
     var body: some View {
         ZStack {
@@ -80,6 +82,22 @@ struct PulsoRootView: View {
         // Esta vista vive dentro de un UIHostingController hijo: `.preferredColorScheme` no llega a la
         // ventana en ese caso, así que el tema se aplica también directamente a las ventanas de la app
         .onAppear { Self.applyInterfaceStyle(dark: vm.isDarkMode) }
+        .alert("La app se cerró inesperadamente", isPresented: Binding(
+            get: { crashReport != nil },
+            set: { if !$0 { crashReport = nil; CrashDiagnostics.clearPendingReport() } }
+        )) {
+            Button("Copiar reporte") {
+                UIPasteboard.general.string = crashReport
+                crashReport = nil
+                CrashDiagnostics.clearPendingReport()
+            }
+            Button("Cerrar", role: .cancel) {
+                crashReport = nil
+                CrashDiagnostics.clearPendingReport()
+            }
+        } message: {
+            Text("Se guardó el motivo del cierre. Pulsa «Copiar reporte» y pégalo en el chat para corregirlo.")
+        }
         .onChange(of: vm.isDarkMode) { dark in Self.applyInterfaceStyle(dark: dark) }
     }
 

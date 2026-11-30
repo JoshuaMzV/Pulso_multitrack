@@ -138,7 +138,10 @@ struct AppHeaderView: View {
     private var viewHub: some View {
         HStack(spacing: 2) {
             // EDICIÓN
-            Button(action: { vm.mode = .edition }) {
+            Button(action: {
+                CrashDiagnostics.mark("Tocar EDICIÓN")
+                vm.mode = .edition
+            }) {
                 HStack(spacing: 5) {
                     Image(systemName: "slider.horizontal.3")
                         .font(.system(size: 11))

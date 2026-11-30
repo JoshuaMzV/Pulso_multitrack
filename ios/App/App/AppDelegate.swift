@@ -6,7 +6,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        // Override point for customization after application launch.
+        // Registro de cierres sin Xcode: el reporte se muestra al volver a abrir la app
+        CrashDiagnostics.install()
         return true
     }
 

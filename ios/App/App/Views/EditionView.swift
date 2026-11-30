@@ -7,6 +7,7 @@ struct EditionView: View {
     @StateObject private var scrub = TimelineScrub()
 
     var body: some View {
+        let _ = CrashDiagnostics.markOnce("Dibujo: Edición")
         ZStack {
             HStack(spacing: 0) {
                 // 1. LEFT SIDEBAR (.edition-sidebar)
@@ -52,13 +53,16 @@ struct EditionView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(PulsoTheme.bg.ignoresSafeArea())
+        .onAppear { CrashDiagnostics.mark("Edición apareció (\(vm.currentSong.sections.count) secciones, \(vm.stems.count) stems)") }
         .onDisappear { scrub.seconds = nil }
         .onChange(of: vm.currentSong.id) { _ in scrub.seconds = nil }
     }
 
     // MARK: - 1. Sidebar (.edition-sidebar)
 
+    @ViewBuilder
     private var sidebarSection: some View {
+        let _ = CrashDiagnostics.markOnce("Dibujo: lista de canciones")
         VStack(spacing: 0) {
             // Sidebar Header (.sidebar-header)
             HStack {
@@ -252,7 +256,9 @@ struct EditionView: View {
 
     // MARK: - 2. Multitrack Timeline Card (.console-timeline-card)
 
+    @ViewBuilder
     private var multitrackTimelineCard: some View {
+        let _ = CrashDiagnostics.markOnce("Dibujo: tarjeta de línea de tiempo")
         VStack(spacing: 0) {
             // Card Header (con protección de overflow para Danzaré y títulos largos)
             HStack(spacing: 10) {
@@ -411,7 +417,9 @@ struct EditionView: View {
         }
     }
 
+    @ViewBuilder
     private var timeRulerView: some View {
+        let _ = CrashDiagnostics.markOnce("Dibujo: regla de compases")
         HStack(spacing: 0) {
             Color.clear
                 .frame(width: 64)
@@ -473,7 +481,9 @@ struct EditionView: View {
 
     // MARK: - 3. Stems Mixer Rack (.console-mixer-card)
 
+    @ViewBuilder
     private var editionMixerCard: some View {
+        let _ = CrashDiagnostics.markOnce("Dibujo: mezclador")
         VStack(alignment: .leading, spacing: 8) {
             // Mixer Toolbar
             HStack(spacing: 8) {
@@ -634,6 +644,7 @@ struct EditionMixerChannelStrip: View {
     @ObservedObject var vm: ShowViewModel
 
     var body: some View {
+        let _ = CrashDiagnostics.markOnce("Dibujo: canal de stem")
         VStack(spacing: 5) {
             // Track Label
             Text(stem.label)
@@ -750,6 +761,7 @@ struct MasterMixerChannelStrip: View {
     @ObservedObject var vm: ShowViewModel
 
     var body: some View {
+        let _ = CrashDiagnostics.markOnce("Dibujo: canal master")
         VStack(spacing: 5) {
             // Title
             Text("MASTER")
@@ -876,6 +888,7 @@ struct TimelineTracksContainer: View {
     let onSeek: (Double) -> Void
 
     var body: some View {
+        let _ = CrashDiagnostics.markOnce("Dibujo: carriles")
         GeometryReader { geo in
             let trackWidth = max(1.0, geo.size.width - 64.0)
             let trackRowHeight: CGFloat = 42.0
@@ -1014,6 +1027,7 @@ private struct LiveMeter: View {
     @State private var peakHoldFrames: Int = 0
 
     var body: some View {
+        let _ = CrashDiagnostics.markOnce("Dibujo: medidor")
         let level = isPlaying ? smoothed : 0
         let hold = isPlaying ? peakHold : 0
 
@@ -1108,6 +1122,7 @@ struct ArrangerSectionsBand: View {
     }
 
     var body: some View {
+        let _ = CrashDiagnostics.markOnce("Dibujo: banda de secciones")
         GeometryReader { geo in
             let totBars = max(1, CGFloat(vm.timelineBarSpan))
             let barWidth = max(0.5, geo.size.width / totBars)

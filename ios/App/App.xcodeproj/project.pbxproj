@@ -18,6 +18,7 @@
 		F42000000000000000000090 /* PulsoStretch.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F41000000000000000000090; };
 		F42000000000000000000092 /* PulsoEQ.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F41000000000000000000092; };
 		F42000000000000000000094 /* EQPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F41000000000000000000094; };
+		F42000000000000000000095 /* CrashDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = F41000000000000000000095; };
 		F42000000000000000000011 /* PulsoTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = F41000000000000000000011; };
 		F42000000000000000000012 /* SongModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F41000000000000000000012; };
 		F42000000000000000000013 /* ShowViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F41000000000000000000013; };
@@ -55,6 +56,7 @@
 		F41000000000000000000092 /* PulsoEQ.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = "Native/PulsoEQ.cpp"; sourceTree = "<group>"; };
 		F41000000000000000000093 /* PulsoEQ.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Native/PulsoEQ.h"; sourceTree = "<group>"; };
 		F41000000000000000000094 /* EQPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Views/EQPanelView.swift"; sourceTree = "<group>"; };
+		F41000000000000000000095 /* CrashDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Services/CrashDiagnostics.swift"; sourceTree = "<group>"; };
 		F41000000000000000000011 /* PulsoTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Theme/PulsoTheme.swift"; sourceTree = "<group>"; };
 		F41000000000000000000012 /* SongModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Models/SongModels.swift"; sourceTree = "<group>"; };
 		F41000000000000000000013 /* ShowViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ViewModels/ShowViewModel.swift"; sourceTree = "<group>"; };
@@ -133,6 +135,7 @@
 				F41000000000000000000092 /* PulsoEQ.cpp */,
 				F41000000000000000000093 /* PulsoEQ.h */,
 				F41000000000000000000094 /* EQPanelView.swift */,
+				F41000000000000000000095 /* CrashDiagnostics.swift */,
 				9582B6822FE993A50072D4E8 /* SceneDelegate.swift */,
 				504EC3071FED79650016851F /* AppDelegate.swift */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
@@ -242,6 +245,7 @@
 				F42000000000000000000090 /* PulsoStretch.cpp in Sources */,
 				F42000000000000000000092 /* PulsoEQ.cpp in Sources */,
 				F42000000000000000000094 /* EQPanelView.swift in Sources */,
+				F42000000000000000000095 /* CrashDiagnostics.swift in Sources */,
 				9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
