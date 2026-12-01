@@ -5,6 +5,8 @@ struct SetlistSelectorModalView: View {
     @ObservedObject var vm: ShowViewModel
     @State private var newName: String = ""
     @State private var newDescription: String = ""
+    /// Líder/sublíder: crear la setlist solo para sí (personal) en vez de para el equipo
+    @State private var newIsPersonal: Bool = false
 
     var body: some View {
         ZStack {
@@ -118,10 +120,24 @@ struct SetlistSelectorModalView: View {
                                 .foregroundColor(PulsoTheme.ink)
                         }
 
-                        Text("Registra una nueva setlist en el servidor directamente desde este panel continuo.")
+                        // Quién la verá: el líder elige; el miembro siempre crea setlists personales
+                        Text(vm.currentUser.canManageTeamSetlists
+                             ? (newIsPersonal
+                                ? "Solo tú la verás (personal)."
+                                : "Todo tu equipo\(vm.currentUser.groupName.map { " «\($0)»" } ?? "") la verá y podrá descargarla.")
+                             : "Como miembro, tus setlists son personales: solo tú las ves. Las del equipo las crea el líder.")
                             .font(.system(size: 10))
                             .foregroundColor(PulsoTheme.mut)
                             .lineSpacing(2)
+
+                        if vm.currentUser.canManageTeamSetlists {
+                            Toggle(isOn: $newIsPersonal) {
+                                Text("SOLO PARA MÍ")
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .foregroundColor(PulsoTheme.mut)
+                            }
+                            .toggleStyle(SwitchToggleStyle(tint: PulsoTheme.amber))
+                        }
 
                         VStack(alignment: .leading, spacing: 6) {
                             Text("NOMBRE DE LA SETLIST *")
@@ -156,7 +172,7 @@ struct SetlistSelectorModalView: View {
                         Button(action: {
                             let trimmed = newName.trimmingCharacters(in: .whitespaces)
                             guard !trimmed.isEmpty else { return }
-                            vm.createNewSetlist(name: trimmed, description: newDescription)
+                            vm.createNewSetlist(name: trimmed, description: newDescription, personal: newIsPersonal)
                             newName = ""
                             newDescription = ""
                         }) {
@@ -263,6 +279,21 @@ struct SetlistSelectorModalView: View {
                             .font(.system(size: 12, weight: .bold))
                             .foregroundColor(isSelected ? PulsoTheme.amber : PulsoTheme.ink)
                             .lineLimit(1)
+
+                        // Alcance: del equipo (editable solo por el líder) o personal
+                        Text(s.isTeam ? "EQUIPO" : "PERSONAL")
+                            .font(.system(size: 8, weight: .heavy, design: .monospaced))
+                            .foregroundColor(s.isTeam ? PulsoTheme.teal : PulsoTheme.mut)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(s.isTeam ? PulsoTheme.tealDim : PulsoTheme.raise)
+                            .cornerRadius(3)
+
+                        if !s.isEditable {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 9))
+                                .foregroundColor(PulsoTheme.dim)
+                        }
 
                         if isSelected {
                             Text("ACTIVA")

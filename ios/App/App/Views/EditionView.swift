@@ -339,8 +339,23 @@ struct EditionView: View {
                         .cornerRadius(5)
                     }
 
+                    // Setlist del equipo siendo miembro: solo lectura; se puede guardar una copia propia
+                    if !vm.setlist.isEditable {
+                        Text("SOLO LECTURA · EQUIPO")
+                            .font(.system(size: 9, weight: .heavy, design: .monospaced))
+                            .foregroundColor(PulsoTheme.teal)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                            .background(PulsoTheme.tealDim)
+                            .cornerRadius(4)
+                    }
+
                     Button(action: {
-                        Task { await vm.saveSetlistsToBackend() }
+                        if vm.setlist.isEditable {
+                            Task { await vm.saveSetlistsToBackend() }
+                        } else {
+                            vm.saveAsPersonalCopy()
+                        }
                     }) {
                         HStack(spacing: 5) {
                             if vm.isSavingSetlist {
@@ -349,7 +364,8 @@ struct EditionView: View {
                                 Image(systemName: "checkmark")
                                     .font(.system(size: 10, weight: .bold))
                             }
-                            Text(vm.setlistSavedSuccess ? "¡Guardado!" : (vm.isSavingSetlist ? "Guardando..." : "Guardar"))
+                            Text(vm.setlistSavedSuccess ? "¡Guardado!"
+                                 : (vm.isSavingSetlist ? "Guardando..." : (vm.setlist.isEditable ? "Guardar" : "Guardar como mía")))
                                 .font(.system(size: 11, weight: .heavy))
                         }
                         .foregroundColor(Color(hex: 0x060709))

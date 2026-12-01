@@ -31,6 +31,22 @@ struct UserProfile {
     var username: String
     var role: UserRole
     var avatar: String
+    /// Grupo / equipo de alabanza al que pertenece
+    var groupName: String? = nil
+
+    /// Admin, líder o sublíder: crean y editan setlists del equipo
+    var canManageTeamSetlists: Bool { role == .admin || role == .leader }
+
+    init(username: String, role: UserRole, avatar: String, groupName: String? = nil) {
+        self.username = username
+        self.role = role
+        self.avatar = avatar
+        self.groupName = groupName
+    }
+
+    init(server: ServerUser) {
+        self.init(username: server.username, role: server.userRole, avatar: server.avatar, groupName: server.group_name)
+    }
 
     static let `default` = UserProfile(username: "admin_josh", role: .admin, avatar: "AD")
 }
@@ -76,6 +92,8 @@ final class ShowViewModel: ObservableObject {
     @Published var isLoadingSetlists: Bool = false
     @Published var isSavingSetlist: Bool = false
     @Published var setlistSavedSuccess: Bool = false
+    /// Aviso tras guardar (p. ej. setlists del equipo que un miembro no puede modificar)
+    @Published var setlistNotice: String?
 
     // Cloud Catalog & Downloads
     @Published var cloudCatalog: [CloudSong] = []
@@ -407,20 +425,45 @@ final class ShowViewModel: ObservableObject {
         self.showingSetlistSelectorModal = false
     }
 
-    func createNewSetlist(name: String, description: String = "") {
+    /// Crea una setlist. Líder/sublíder/admin: del equipo salvo `personal`; miembro: siempre personal.
+    func createNewSetlist(name: String, description: String = "", personal: Bool = false) {
         let newId = "setlist-\(Int(Date().timeIntervalSince1970 * 1000))"
-        let newSetlist = SetlistItem(
+        var newSetlist = SetlistItem(
             id: newId,
             name: name,
             description: description.isEmpty ? nil : description,
             songs: []
         )
+        newSetlist.scope = (currentUser.canManageTeamSetlists && !personal) ? "team" : "personal"
+        newSetlist.can_edit = true
         self.availableSetlists.append(newSetlist)
         self.setlist = newSetlist
         self.showingSetlistSelectorModal = false
         Task {
             await self.saveSetlistsToBackend()
         }
+    }
+
+    /// Copia la setlist actual como personal (para un miembro que quiere ajustar una del equipo)
+    func saveAsPersonalCopy() {
+        var copy = setlist
+        copy = SetlistItem(
+            id: "setlist-\(Int(Date().timeIntervalSince1970 * 1000))",
+            name: "\(setlist.name) (mía)",
+            description: setlist.description,
+            songs: setlist.songs,
+            currentIndex: setlist.currentIndex
+        )
+        copy.scope = "personal"
+        copy.can_edit = true
+        copy.owner_name = currentUser.username
+        // La original del equipo se queda como estaba en el servidor
+        if let original = availableSetlists.first(where: { $0.id == setlist.id }), !original.isEditable {
+            setlist = original
+        }
+        availableSetlists.append(copy)
+        setlist = copy
+        Task { await saveSetlistsToBackend() }
     }
 
     func saveSetlistsToBackend() async {
@@ -435,9 +478,13 @@ final class ShowViewModel: ObservableObject {
         }
 
         do {
-            try await BackendAPIService.shared.saveSetlists(availableSetlists)
+            let skipped = try await BackendAPIService.shared.saveSetlists(availableSetlists)
             isSavingSetlist = false
-            setlistSavedSuccess = true
+            setlistSavedSuccess = skipped.isEmpty
+            if !skipped.isEmpty {
+                setlistNotice = "No tienes permiso para modificar: " + skipped.joined(separator: ", ")
+                    + ". Son setlists del equipo: solo el líder puede cambiarlas. Usa «Guardar como mía» para tener tu propia copia."
+            }
 
             // Ocultar mensaje de guardado tras 2.5s
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
@@ -768,11 +815,7 @@ final class ShowViewModel: ObservableObject {
         Task {
             do {
                 if let serverUser = try await BackendAPIService.shared.checkSession() {
-                    self.currentUser = UserProfile(
-                        username: serverUser.username,
-                        role: serverUser.userRole,
-                        avatar: serverUser.avatar
-                    )
+                    self.currentUser = UserProfile(server: serverUser)
                     self.isLoggedIn = true
                 } else if !BackendAPIService.shared.isAuthenticated {
                     self.isLoggedIn = false
@@ -786,11 +829,9 @@ final class ShowViewModel: ObservableObject {
 
     func loginWithBackend(username: String, password: String) async throws {
         let serverUser = try await BackendAPIService.shared.login(username: username, password: password)
-        self.currentUser = UserProfile(
-            username: serverUser.username,
-            role: serverUser.userRole,
-            avatar: serverUser.avatar
-        )
+        self.currentUser = UserProfile(server: serverUser)
+        // Las setlists visibles dependen del usuario y su rol
+        loadSetlistsFromBackend()
         self.isLoggedIn = true
     }
 
@@ -800,11 +841,8 @@ final class ShowViewModel: ObservableObject {
             password: password,
             inviteCode: inviteCode
         )
-        self.currentUser = UserProfile(
-            username: serverUser.username,
-            role: serverUser.userRole,
-            avatar: serverUser.avatar
-        )
+        self.currentUser = UserProfile(server: serverUser)
+        loadSetlistsFromBackend()
         self.isLoggedIn = true
     }
 

@@ -38,10 +38,71 @@ class BackendTests(unittest.TestCase):
         self.assertTrue(self.client.get('/api/auth/me', headers=headers).json['authenticated'])
         payload = [{'id': 'test-list', 'name': 'Ensayo', 'songs': [{'id': 'test', 'key': 'E', 'transposeKey': 'D'}]}]
         self.assertEqual(self.client.post('/api/setlists', headers=headers, json=payload).status_code, 200)
-        self.assertEqual(self.client.get('/api/setlists', headers=headers).json, payload)
+        saved = [sl for sl in self.client.get('/api/setlists', headers=headers).json if sl['id'] == 'test-list']
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]['songs'], payload[0]['songs'])
+        self.assertTrue(saved[0]['can_edit'])
         self.assertEqual(self.client.get('/api/setlists').json, [])
         self.client.post('/api/auth/logout', headers=headers)
         self.assertFalse(self.client.get('/api/auth/me', headers=headers).json['authenticated'])
+
+    def register(self, username, invite_code, **extra):
+        response = self.client.post('/api/auth/register', json={
+            'username': username, 'password': 'Test-only-password-123!', 'invite_code': invite_code, **extra})
+        self.assertEqual(response.status_code, 201, response.json)
+        return {'Authorization': 'Bearer ' + response.json['token']}
+
+    def test_team_setlist_permissions(self):
+        """Líder: setlists del equipo; miembro: solo ve las del equipo y gestiona las suyas; admin: todo."""
+        admin = self.login()
+        code = self.client.post('/api/admin/invite', headers=admin, json={}).json['invite']['code']
+        leader = self.register('team-leader', code, group_mode='create', group_name='Alabanza Test')
+        member_code = self.client.post('/api/groups/invite', headers=leader, json={}).json['invite']['code']
+        member = self.register('team-member', member_code)
+
+        def lists(headers):
+            return {sl['name']: sl for sl in self.client.get('/api/setlists', headers=headers).json}
+
+        # El líder crea una setlist del equipo: el miembro la ve pero no puede editarla
+        domingo = {'id': 'team-domingo', 'name': 'Domingo', 'songs': [{'id': 'song-a', 'title': 'A'}]}
+        self.assertEqual(self.client.post('/api/setlists', headers=leader, json=[domingo]).status_code, 200)
+        seen = lists(member)['Domingo']
+        self.assertEqual(seen['scope'], 'team')
+        self.assertFalse(seen['can_edit'])
+        self.assertTrue(lists(leader)['Domingo']['can_edit'])
+
+        # El miembro intenta cambiarla y crea una propia: la del equipo no cambia; la suya es personal
+        hacked = dict(seen, name='Domingo', songs=[{'id': 'song-b', 'title': 'B'}])
+        mine = {'id': 'member-practice', 'name': 'Mi práctica', 'songs': [{'id': 'song-c', 'title': 'C'}]}
+        result = self.client.post('/api/setlists', headers=member, json=[hacked, mine]).json
+        self.assertIn('Domingo', result.get('skipped', []))
+        member_view = lists(member)
+        self.assertEqual([s['id'] for s in member_view['Domingo']['songs']], ['song-a'])
+        self.assertEqual(member_view['Mi práctica']['scope'], 'personal')
+        self.assertTrue(member_view['Mi práctica']['can_edit'])
+
+        # Las personales del miembro no las ve el líder; el admin ve todo
+        self.assertNotIn('Mi práctica', lists(leader))
+        self.assertIn('Mi práctica', lists(admin))
+
+        # El miembro guarda sin nada: borra solo lo suyo, nunca la del equipo
+        self.client.post('/api/setlists', headers=member, json=[])
+        member_view = lists(member)
+        self.assertIn('Domingo', member_view)
+        self.assertNotIn('Mi práctica', member_view)
+
+        # El líder borra la del equipo sin tocar las personales de los miembros
+        self.client.post('/api/setlists', headers=member, json=[mine])
+        self.client.post('/api/setlists', headers=leader, json=[])
+        member_view = lists(member)
+        self.assertNotIn('Domingo', member_view)
+        self.assertIn('Mi práctica', member_view)
+
+        # Un miembro no puede crear setlists del equipo aunque lo pida
+        forced = {'id': 'member-team', 'name': 'Falsa del equipo', 'scope': 'team', 'songs': []}
+        self.client.post('/api/setlists', headers=member, json=list(lists(member).values()) + [forced])
+        self.assertEqual(lists(member)['Falsa del equipo']['scope'], 'personal')
+        self.assertNotIn('Falsa del equipo', lists(leader))
 
     def test_import_flac_and_stable_song_url(self):
         audio = io.BytesIO()

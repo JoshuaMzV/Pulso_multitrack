@@ -13,6 +13,20 @@ struct PulsoRootView: View {
             VStack(spacing: 0) {
                 // App Header (Transport, Time, Bars, Mode Switcher)
                 AppHeaderView(vm: vm)
+                    // Aviso de setlists (en otra vista que el aviso de cierre: iOS 16 no siempre muestra
+                    // dos .alert colocados sobre la misma vista)
+                    .alert("Setlists", isPresented: Binding(
+                        get: { vm.setlistNotice != nil },
+                        set: { if !$0 { vm.setlistNotice = nil } }
+                    )) {
+                        Button("Guardar como mía") {
+                            vm.setlistNotice = nil
+                            vm.saveAsPersonalCopy()
+                        }
+                        Button("Entendido", role: .cancel) { vm.setlistNotice = nil }
+                    } message: {
+                        Text(vm.setlistNotice ?? "")
+                    }
 
                 // Content View (SHOW or EDICIÓN)
                 if vm.mode == .show {

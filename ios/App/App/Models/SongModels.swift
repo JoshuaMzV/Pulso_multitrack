@@ -448,6 +448,15 @@ struct SetlistItem: Identifiable, Hashable, Codable {
     var currentIndex: Int = 0
     var group_id: String? = nil
     var group_name: String? = nil
+    /// "team" (del equipo: lo edita el líder/sublíder) o "personal" (solo su dueño). Lo decide el servidor.
+    var scope: String? = nil
+    var owner_id: Int? = nil
+    var owner_name: String? = nil
+    /// Calculado por el servidor para el usuario actual (nil = setlist local aún no guardada)
+    var can_edit: Bool? = nil
+
+    var isTeam: Bool { (scope ?? "team") == "team" }
+    var isEditable: Bool { can_edit ?? true }
 
     var currentSong: SongItem? {
         guard songs.indices.contains(currentIndex) else { return songs.first }
@@ -470,7 +479,7 @@ struct SetlistItem: Identifiable, Hashable, Codable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, description, songs, currentIndex, group_id, group_name
+        case id, name, description, songs, currentIndex, group_id, group_name, scope, owner_id, owner_name, can_edit
     }
 
     init(from decoder: Decoder) throws {
@@ -482,6 +491,10 @@ struct SetlistItem: Identifiable, Hashable, Codable {
         self.currentIndex = (try? container.decode(Int.self, forKey: .currentIndex)) ?? 0
         self.group_id = try? container.decode(String.self, forKey: .group_id)
         self.group_name = try? container.decode(String.self, forKey: .group_name)
+        self.scope = try? container.decode(String.self, forKey: .scope)
+        self.owner_id = try? container.decode(Int.self, forKey: .owner_id)
+        self.owner_name = try? container.decode(String.self, forKey: .owner_name)
+        self.can_edit = try? container.decode(Bool.self, forKey: .can_edit)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -493,6 +506,8 @@ struct SetlistItem: Identifiable, Hashable, Codable {
         try container.encode(currentIndex, forKey: .currentIndex)
         try container.encodeIfPresent(group_id, forKey: .group_id)
         try container.encodeIfPresent(group_name, forKey: .group_name)
+        // Solo el alcance pedido; dueño y permisos los fija el servidor
+        try container.encodeIfPresent(scope, forKey: .scope)
     }
 }
 

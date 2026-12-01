@@ -8,9 +8,17 @@ struct ServerUser: Codable {
     let role: String
     let grupo_id: String?
     let group_name: String?
+    /// "leader", "subleader" o "member" dentro de su grupo
+    let leadership_level: String?
 
+    /// El servidor manda role "user" para líderes y miembros; el liderazgo viene en `leadership_level`
     var userRole: UserRole {
-        UserRole.from(backendRole: role)
+        let base = UserRole.from(backendRole: role)
+        guard base != .admin else { return .admin }
+        if let level = leadership_level?.lowercased(), level == "leader" || level == "subleader" {
+            return .leader
+        }
+        return base == .guest ? .guest : .musician
     }
 
     var avatar: String {
@@ -320,7 +328,8 @@ final class BackendAPIService {
     }
 
     /// Guarda las setlists en el servidor
-    func saveSetlists(_ setlists: [SetlistItem]) async throws {
+    @discardableResult
+    func saveSetlists(_ setlists: [SetlistItem]) async throws -> [String] {
         guard let url = URL(string: "\(baseURL)/api/setlists") else {
             throw APIError.invalidURL
         }
@@ -333,6 +342,12 @@ final class BackendAPIService {
             let msg = parseErrorMessage(from: data) ?? "Error al guardar setlists en el servidor"
             throw APIError.serverError(msg)
         }
+        // Setlists que el servidor no modificó por falta de permiso (p. ej. del equipo, siendo miembro)
+        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let skipped = json["skipped"] as? [String] {
+            return skipped
+        }
+        return []
     }
 
     // MARK: - Multitrack Upload API
