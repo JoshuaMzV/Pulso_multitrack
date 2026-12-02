@@ -86,6 +86,7 @@ final class ShowViewModel: ObservableObject {
     @Published var showingSetlistSelectorModal: Bool = false
     @Published var showingLocalFilePicker: Bool = false
     @Published var showingUploadSongWizard: Bool = false
+    @Published var showingWipeModal: Bool = false
 
     // Setlists del Servidor
     @Published var availableSetlists: [SetlistItem] = []
@@ -103,9 +104,14 @@ final class ShowViewModel: ObservableObject {
     @Published var downloadedSongIds: Set<String> = []
 
     // Setlist & Song
-    @Published var setlist: SetlistItem = MockSongData.defaultSetlist
-    @Published var currentSong: SongItem = MockSongData.song1
-    @Published var nextSong: SongItem? = MockSongData.song2
+    // Arranca sin setlist: cada usuario elige una de las suyas (nada de setlists de ejemplo o de otra cuenta)
+    @Published var setlist: SetlistItem = MockSongData.emptySetlist
+    @Published var currentSong: SongItem = MockSongData.emptySong
+    @Published var nextSong: SongItem? = nil
+    /// Hay una setlist real elegida (no el estado vacío inicial)
+    var hasActiveSetlist: Bool { setlist.id != MockSongData.emptySetlistId }
+    /// "Borrar descargas" en curso
+    @Published var isWipingLocalData: Bool = false
 
     // Playback State (currentSeconds sin @Published para evitar re-render masivo en 60-120fps)
     @Published var isPlaying: Bool = false
@@ -291,9 +297,8 @@ final class ShowViewModel: ObservableObject {
             self?.handleSongEnded()
         }
         MultitrackAudioEngine.shared.setMasterEQ(masterEQ)
-        self.loadSong(MockSongData.song1)
+        // Las setlists se cargan cuando se confirma la sesión (dependen del usuario y su rol)
         self.checkSessionWithBackend()
-        self.loadSetlistsFromBackend()
     }
 
     func selectTrack(id: String) {
@@ -398,16 +403,21 @@ final class ShowViewModel: ObservableObject {
                 self.availableSetlists = fetched
                 self.isLoadingSetlists = false
 
-                // Si hay un setlist guardado en el servidor que coincide con el actual o el primero
+                // Solo se abre una setlist que este usuario puede ver: la activa si sigue visible o la
+                // última que eligió en este dispositivo. Si no hay ninguna, se queda vacío y elige él.
                 if let match = fetched.first(where: { $0.id == self.setlist.id }) {
+                    let keepId = self.currentSong.id
                     self.setlist = match
-                    if let first = match.songs.first {
-                        self.loadSong(first)
+                    if let song = match.songs.first(where: { $0.id == keepId }) ?? match.songs.first {
+                        self.loadSong(song)
                     }
-                } else if let firstSetlist = fetched.first, self.setlist.songs.isEmpty || self.setlist.id == "mock-setlist" {
-                    self.setlist = firstSetlist
-                    if let first = firstSetlist.songs.first {
-                        self.loadSong(first)
+                } else if let lastId = self.rememberedSetlistId,
+                          let remembered = fetched.first(where: { $0.id == lastId }) {
+                    self.openSetlist(remembered)
+                } else {
+                    self.clearActiveSetlist()
+                    if self.isLoggedIn && !fetched.isEmpty {
+                        self.showingSetlistSelectorModal = true
                     }
                 }
             } catch {
@@ -418,11 +428,56 @@ final class ShowViewModel: ObservableObject {
     }
 
     func switchSetlist(to newSetlist: SetlistItem) {
+        openSetlist(newSetlist)
+        self.showingSetlistSelectorModal = false
+    }
+
+    /// Abre una setlist y la recuerda para este usuario en este dispositivo
+    private func openSetlist(_ newSetlist: SetlistItem) {
+        if newSetlist.songs.isEmpty {
+            clearActiveSetlist()
+        }
         self.setlist = newSetlist
+        rememberedSetlistId = newSetlist.id
         if let first = newSetlist.songs.first {
             self.loadSong(first)
         }
-        self.showingSetlistSelectorModal = false
+    }
+
+    private var rememberedSetlistKey: String { "pulso.lastSetlist.\(currentUser.username)" }
+
+    /// Última setlist elegida por el usuario actual (por cuenta, para no mostrarle la de otro)
+    private var rememberedSetlistId: String? {
+        get { UserDefaults.standard.string(forKey: rememberedSetlistKey) }
+        set { UserDefaults.standard.set(newValue, forKey: rememberedSetlistKey) }
+    }
+
+    /// Vuelve al estado vacío: sin setlist, sin canción y con el motor descargado
+    func clearActiveSetlist() {
+        prewarmTask?.cancel()
+        stopPositionTimer()
+        isPlaying = false
+        loopSection = false
+        MultitrackAudioEngine.shared.unloadSong()
+        setlist = MockSongData.emptySetlist
+        currentSong = MockSongData.emptySong
+        nextSong = nil
+        stems = []
+        activeSectionIndex = 0
+        currentSeconds = 0
+        musicalPosition.update(0)
+        transportMessage = nil
+        refreshDownloadedSongsCache()
+    }
+
+    /// Para agregar canciones hace falta una setlist elegida; si no, avisa y abre el selector
+    private func requireActiveSetlist() -> Bool {
+        guard !hasActiveSetlist else { return true }
+        showingCloudCatalogModal = false
+        showingAddSongModal = false
+        setlistNotice = "Primero elige o crea una setlist para agregar canciones."
+        showingSetlistSelectorModal = true
+        return false
     }
 
     /// Crea una setlist. Líder/sublíder/admin: del equipo salvo `personal`; miembro: siempre personal.
@@ -437,7 +492,7 @@ final class ShowViewModel: ObservableObject {
         newSetlist.scope = (currentUser.canManageTeamSetlists && !personal) ? "team" : "personal"
         newSetlist.can_edit = true
         self.availableSetlists.append(newSetlist)
-        self.setlist = newSetlist
+        openSetlist(newSetlist)
         self.showingSetlistSelectorModal = false
         Task {
             await self.saveSetlistsToBackend()
@@ -463,6 +518,7 @@ final class ShowViewModel: ObservableObject {
         }
         availableSetlists.append(copy)
         setlist = copy
+        rememberedSetlistId = copy.id
         Task { await saveSetlistsToBackend() }
     }
 
@@ -470,10 +526,10 @@ final class ShowViewModel: ObservableObject {
         isSavingSetlist = true
         setlistSavedSuccess = false
 
-        // Actualizar el setlist actual dentro de availableSetlists
+        // Actualizar el setlist actual dentro de availableSetlists (el estado vacío nunca se guarda)
         if let idx = availableSetlists.firstIndex(where: { $0.id == setlist.id }) {
             availableSetlists[idx] = setlist
-        } else {
+        } else if hasActiveSetlist {
             availableSetlists.append(setlist)
         }
 
@@ -657,6 +713,10 @@ final class ShowViewModel: ObservableObject {
     // MARK: - Transport
 
     func togglePlayPause() {
+        guard hasActiveSetlist else {
+            transportMessage = "Elige una setlist para empezar."
+            return
+        }
         if MultitrackAudioEngine.shared.hasLoadedTracks {
             if isPlaying {
                 MultitrackAudioEngine.shared.pause()
@@ -817,9 +877,12 @@ final class ShowViewModel: ObservableObject {
                 if let serverUser = try await BackendAPIService.shared.checkSession() {
                     self.currentUser = UserProfile(server: serverUser)
                     self.isLoggedIn = true
+                    self.loadSetlistsFromBackend()
                 } else if !BackendAPIService.shared.isAuthenticated {
                     self.isLoggedIn = false
                     self.currentUser = UserProfile(username: "invitado", role: .guest, avatar: "IN")
+                    self.availableSetlists = []
+                    self.clearActiveSetlist()
                 }
             } catch {
                 print("[PULSO API] Error comprobando sesión previa: \(error)")
@@ -829,8 +892,10 @@ final class ShowViewModel: ObservableObject {
 
     func loginWithBackend(username: String, password: String) async throws {
         let serverUser = try await BackendAPIService.shared.login(username: username, password: password)
+        // Nada de la cuenta anterior: las setlists visibles dependen del usuario y su rol
+        clearActiveSetlist()
+        availableSetlists = []
         self.currentUser = UserProfile(server: serverUser)
-        // Las setlists visibles dependen del usuario y su rol
         loadSetlistsFromBackend()
         self.isLoggedIn = true
     }
@@ -841,6 +906,8 @@ final class ShowViewModel: ObservableObject {
             password: password,
             inviteCode: inviteCode
         )
+        clearActiveSetlist()
+        availableSetlists = []
         self.currentUser = UserProfile(server: serverUser)
         loadSetlistsFromBackend()
         self.isLoggedIn = true
@@ -858,9 +925,58 @@ final class ShowViewModel: ObservableObject {
         }
         currentUser = UserProfile(username: "invitado", role: .guest, avatar: "IN")
         isLoggedIn = false
+        availableSetlists = []
+        clearActiveSetlist()
     }
 
     // MARK: - Cloud Catalog & Song Downloading
+
+    /// Deja el dispositivo en cero: borra todas las canciones descargadas o importadas, su caché PCM,
+    /// los temporales y la última setlist recordada de cada cuenta. No toca el servidor (setlists y
+    /// canciones siguen ahí para volver a descargarlas), ni la sesión, el tema o el EQ del master.
+    /// Devuelve un resumen para mostrar al usuario.
+    func wipeLocalData() async -> String {
+        guard !isDownloadingSong else {
+            return "Hay descargas en curso. Espera a que terminen y vuelve a intentarlo."
+        }
+        isWipingLocalData = true
+        clearActiveSetlist()
+
+        let songsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Songs")
+        let tmpDir = FileManager.default.temporaryDirectory
+        let freedBytes: Int64 = await Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            func size(of url: URL) -> Int64 {
+                guard let items = fm.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey], options: []) else { return 0 }
+                var total: Int64 = 0
+                for case let file as URL in items {
+                    total += Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+                }
+                return total
+            }
+            var total = size(of: songsDir)
+            try? fm.removeItem(at: songsDir)
+            for item in (try? fm.contentsOfDirectory(at: tmpDir, includingPropertiesForKeys: nil)) ?? [] {
+                total += size(of: item)
+                try? fm.removeItem(at: item)
+            }
+            return total
+        }.value
+
+        URLCache.shared.removeAllCachedResponses()
+        let defaults = UserDefaults.standard
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("pulso.lastSetlist.") {
+            defaults.removeObject(forKey: key)
+        }
+        downloadProgress = [:]
+        downloadedSongIds = []
+        refreshDownloadedSongsCache()
+        isWipingLocalData = false
+
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        return "Listo: se liberaron \(formatter.string(fromByteCount: freedBytes)). Elige una setlist y las canciones se volverán a descargar."
+    }
 
     /// Elimina los archivos de audio descargados localmente para permitir su re-descarga limpia (sin borrar la canción del setlist)
     func deleteSongLocalCache(for song: SongItem) {
@@ -1000,6 +1116,7 @@ final class ShowViewModel: ObservableObject {
 
     /// Descarga los stems de una canción del catálogo y la agrega (o actualiza) en el setlist activo
     func downloadAndAddSong(_ cloudSong: CloudSong) {
+        guard requireActiveSetlist() else { return }
         let selectionAtStart = currentSong.id
         let matchedId = setlistIndex(matching: cloudSong.id, title: cloudSong.title).map { setlist.songs[$0].id }
         let progressKeys = Array(Set([cloudSong.id, matchedId].compactMap { $0 }))
@@ -1146,7 +1263,7 @@ final class ShowViewModel: ObservableObject {
     func handleLocalFilesImported(_ result: Result<[URL], Error>) {
         do {
             let urls = try result.get()
-            guard !urls.isEmpty else { return }
+            guard !urls.isEmpty, requireActiveSetlist() else { return }
 
             for url in urls {
                 guard url.startAccessingSecurityScopedResource() else { continue }

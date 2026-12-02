@@ -595,6 +595,18 @@ enum MockSongData {
         folderId: "Danzare"
     )
 
+    /// Estado inicial: sin setlist elegida (cada usuario escoge una de las suyas)
+    static let emptySetlistId = "sin-setlist"
+    static let emptySetlist = SetlistItem(id: emptySetlistId, name: "SIN SETLIST", songs: [])
+    static let emptySong = SongItem(
+        id: "sin-cancion",
+        title: "Elige una setlist",
+        artist: "",
+        bpm: 120.0,
+        key: "C",
+        durationSeconds: 0
+    )
+
     static let defaultSetlist = SetlistItem(
         id: "setlist-domingo",
         name: "SETLIST DOMINGO",

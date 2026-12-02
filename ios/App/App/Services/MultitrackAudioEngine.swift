@@ -395,6 +395,25 @@ final class MultitrackAudioEngine: ObservableObject {
         }
     }
 
+    /// Sin canción activa (setlist vacía, cambio de cuenta o limpieza): libera los decks y deja el motor en silencio
+    func unloadSong() {
+        stop()
+        loadRevision &+= 1  // descarta cualquier carga en curso
+        cancelNext()
+        retireActiveDeck()
+        waveformPeaks.removeAll()
+        stemIds = []
+        stemIndexById = [:]
+        stemMixState.removeAll()
+        stemEQState = [:]
+        missingTracks = []
+        songDuration = 0
+        currentSeconds = 0
+        hasLoadedTracks = false
+        preparingProgress = 0
+        isPreparingAudio = false
+    }
+
     /// Retira el deck activo (y la cola, si la hay) sin detener el motor
     private func retireActiveDeck() {
         router.setActive(nil)

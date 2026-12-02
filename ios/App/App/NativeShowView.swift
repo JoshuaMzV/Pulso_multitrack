@@ -19,9 +19,12 @@ struct PulsoRootView: View {
                         get: { vm.setlistNotice != nil },
                         set: { if !$0 { vm.setlistNotice = nil } }
                     )) {
-                        Button("Guardar como mía") {
-                            vm.setlistNotice = nil
-                            vm.saveAsPersonalCopy()
+                        // Solo cuando el aviso es por una setlist del equipo que este usuario no puede editar
+                        if !vm.setlist.isEditable {
+                            Button("Guardar como mía") {
+                                vm.setlistNotice = nil
+                                vm.saveAsPersonalCopy()
+                            }
                         }
                         Button("Entendido", role: .cancel) { vm.setlistNotice = nil }
                     } message: {
@@ -69,6 +72,12 @@ struct PulsoRootView: View {
             // Panel de EQ (stem o master)
             if let eqStem = vm.eqEditingStemId {
                 EQPanelView(vm: vm, stemId: eqStem)
+                    .transition(.opacity)
+            }
+
+            // Borrar descargas (dejar el dispositivo en cero)
+            if vm.showingWipeModal {
+                WipeLocalDataModalView(vm: vm)
                     .transition(.opacity)
             }
 
