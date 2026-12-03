@@ -98,6 +98,28 @@ struct UserDropdownView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
 
+            // Item 3b: PAN (Click y Guía a la derecha / ambos lados)
+            HStack(spacing: 10) {
+                Image(systemName: "headphones")
+                    .font(.system(size: 12))
+                    .foregroundColor(vm.isPanSplitEnabled ? PulsoTheme.amber : PulsoTheme.mut)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("PAN Click / Guía")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(PulsoTheme.ink)
+                    Text(vm.isPanSplitEnabled ? "Click/Guía derecha · Música izq." : "Ambos lados (mono/estéreo)")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundColor(vm.isPanSplitEnabled ? PulsoTheme.amber : PulsoTheme.mut)
+                }
+                Spacer()
+                Toggle("", isOn: $vm.isPanSplitEnabled)
+                    .labelsHidden()
+                    .toggleStyle(SwitchToggleStyle(tint: PulsoTheme.amber))
+                    .scaleEffect(0.8)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+
             // Borrar descargas: deja el dispositivo en cero (disponible para cualquier usuario)
             Divider().background(PulsoTheme.line)
 

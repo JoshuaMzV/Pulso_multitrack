@@ -15,8 +15,9 @@ struct ServerUser: Codable {
     var userRole: UserRole {
         let base = UserRole.from(backendRole: role)
         guard base != .admin else { return .admin }
-        if let level = leadership_level?.lowercased(), level == "leader" || level == "subleader" {
-            return .leader
+        if let level = leadership_level?.lowercased() {
+            if level == "leader" { return .leader }
+            if level == "subleader" { return .subleader }
         }
         return base == .guest ? .guest : .musician
     }

@@ -66,6 +66,8 @@ final class MultitrackAudioEngine: ObservableObject {
     /// EQ por stem de la canción activa (se reaplica al reconfigurar)
     private var stemEQState: [String: EQSettings] = [:]
     private var masterDbValue: Float = 0.0
+    private static let panSplitKey = "pulso.panSplit.v1"
+    @Published var panSplitEnabled: Bool = UserDefaults.standard.bool(forKey: MultitrackAudioEngine.panSplitKey)
 
     /// Ajuste fino manual de sincronía del tono en ms (positivo = melódicos antes). Se guarda en el dispositivo.
     /// Clave v2: el ajuste calibrado con el TimePitch de Apple no vale para Signalsmith.
@@ -326,6 +328,7 @@ final class MultitrackAudioEngine: ObservableObject {
         }
         deck.setMasterGain(pow(10.0, masterDbValue / 20.0))
         deck.setCueMask(stems.map { Self.isCueStem($0) })
+        deck.setPanSplit(panSplitEnabled)
         for (idx, stem) in stems.enumerated() {
             if let settings = eq[stem.id], !settings.isNeutral {
                 deck.setEQ(index: idx, settings: settings)
@@ -532,6 +535,15 @@ final class MultitrackAudioEngine: ObservableObject {
     func setTranspose(semitones: Int) {
         transposeSemitones = max(-12, min(12, semitones))
         applyTranspose()
+    }
+
+    /// Activa o desactiva el modo PAN Split (Click y Guía a la derecha, música a la izquierda).
+    func setPanSplit(_ enabled: Bool) {
+        panSplitEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.panSplitKey)
+        deck?.setPanSplit(enabled)
+        nextPrepared?.built.deck.setPanSplit(enabled)
+        tailDeck?.setPanSplit(enabled)
     }
 
     /// Ajuste fino de sincronía del tono (ms). Se aplica al instante, incluso con la canción sonando.
@@ -987,6 +999,7 @@ private final class MultitrackDeck: @unchecked Sendable {
     private let appliedGains: UnsafeMutablePointer<Float>
     private let pitchActive: UnsafeMutablePointer<Int32>
     private let pitchNeedsReset: UnsafeMutablePointer<Int32>
+    private let panSplitFlag: UnsafeMutablePointer<Int32>
     private var stretch: OpaquePointer?
     /// Latencia exacta del transpositor (fija mientras exista el deck)
     private var stretchLatency: Int64 = 0
@@ -1078,6 +1091,8 @@ private final class MultitrackDeck: @unchecked Sendable {
         self.pitchActive.initialize(to: 0)
         self.pitchNeedsReset = .allocate(capacity: 1)
         self.pitchNeedsReset.initialize(to: 1)
+        self.panSplitFlag = .allocate(capacity: 1)
+        self.panSplitFlag.initialize(to: 0)
 
         let fmt = AVAudioFormat(standardFormatWithSampleRate: MultitrackAudioEngine.sampleRate, channels: 2)!
         self.readBuffer = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: readChunkSize)!
@@ -1107,6 +1122,7 @@ private final class MultitrackDeck: @unchecked Sendable {
         appliedGains.deallocate()
         pitchActive.deallocate()
         pitchNeedsReset.deallocate()
+        panSplitFlag.deallocate()
         cueMask.deallocate()
         for i in 0..<stemCount {
             if let eq = stemEQs[i] { pulso_eq_destroy(eq) }
@@ -1155,6 +1171,10 @@ private final class MultitrackDeck: @unchecked Sendable {
         for i in 0..<stemCount {
             cueMask[i] = (i < mask.count && mask[i]) ? 1 : 0
         }
+    }
+
+    func setPanSplit(_ enabled: Bool) {
+        panSplitFlag.pointee = enabled ? 1 : 0
     }
 
     /// Convierte el deck en cola de salida (hilo de audio, en el traspaso): corta el cue y, si `fade`,
@@ -1538,7 +1558,7 @@ private final class MultitrackDeck: @unchecked Sendable {
 
     /// Suma un stem desde el frame indicado del ring buffer con su ganancia aplicada (hilo de audio)
     @inline(__always)
-    private func mixStem(_ i: Int, fromFrame frame: Int64, count: Int, dstL: UnsafeMutablePointer<Float>, dstR: UnsafeMutablePointer<Float>?, logPeaks: Bool) {
+    private func mixStem(_ i: Int, fromFrame frame: Int64, count: Int, dstL: UnsafeMutablePointer<Float>?, dstR: UnsafeMutablePointer<Float>?, logPeaks: Bool) {
         let g = appliedGains[i]
         guard g > 0.0001 else { return }
         let startSlot = Int(frame & ringMask)
@@ -1557,7 +1577,9 @@ private final class MultitrackDeck: @unchecked Sendable {
                 eqScratchR.advanced(by: firstPart).update(from: sR, count: secondPart)
             }
             pulso_eq_process(eq, eqScratchL, eqScratchR, Int32(count))
-            vDSP_vsma(eqScratchL, 1, &gainVar, dstL, 1, dstL, 1, vDSP_Length(count))
+            if let dstL = dstL {
+                vDSP_vsma(eqScratchL, 1, &gainVar, dstL, 1, dstL, 1, vDSP_Length(count))
+            }
             if let dstR = dstR {
                 vDSP_vsma(eqScratchR, 1, &gainVar, dstR, 1, dstR, 1, vDSP_Length(count))
             }
@@ -1572,13 +1594,15 @@ private final class MultitrackDeck: @unchecked Sendable {
 
         let sL = leftBuffers[i]
         let sR = rightBuffers[i]
-        vDSP_vsma(sL.advanced(by: startSlot), 1, &gainVar, dstL, 1, dstL, 1, vDSP_Length(firstPart))
+        if let dstL = dstL {
+            vDSP_vsma(sL.advanced(by: startSlot), 1, &gainVar, dstL, 1, dstL, 1, vDSP_Length(firstPart))
+            if secondPart > 0 {
+                vDSP_vsma(sL, 1, &gainVar, dstL.advanced(by: firstPart), 1, dstL.advanced(by: firstPart), 1, vDSP_Length(secondPart))
+            }
+        }
         if let dstR = dstR {
             vDSP_vsma(sR.advanced(by: startSlot), 1, &gainVar, dstR, 1, dstR, 1, vDSP_Length(firstPart))
-        }
-        if secondPart > 0 {
-            vDSP_vsma(sL, 1, &gainVar, dstL.advanced(by: firstPart), 1, dstL.advanced(by: firstPart), 1, vDSP_Length(secondPart))
-            if let dstR = dstR {
+            if secondPart > 0 {
                 vDSP_vsma(sR, 1, &gainVar, dstR.advanced(by: firstPart), 1, dstR.advanced(by: firstPart), 1, vDSP_Length(secondPart))
             }
         }
@@ -1697,16 +1721,19 @@ private final class MultitrackDeck: @unchecked Sendable {
         }
 
         let pitchOn = pitchActive.pointee == 1 && stretch != nil
+        let panSplit = panSplitFlag.pointee == 1 && outR != nil
 
         // Bus directo: todos los stems, o solo los excluidos de transposición (click, guía, batería)
         for i in 0..<stemCount {
             if pitchOn && pitchGroupOf[i] >= 0 { continue }
-            mixStem(i, fromFrame: r, count: count, dstL: outL, dstR: outR, logPeaks: canLogPeaks)
+            let dstL: UnsafeMutablePointer<Float>? = panSplit ? (cueMask[i] == 1 ? nil : outL) : outL
+            let dstR: UnsafeMutablePointer<Float>? = panSplit ? (cueMask[i] == 1 ? outR : nil) : outR
+            mixStem(i, fromFrame: r, count: count, dstL: dstL, dstR: dstR, logPeaks: canLogPeaks)
         }
 
         // Bus melódico transpuesto, sumado en el mismo bloque
         if pitchOn {
-            renderPitchedBus(r: r, w: w, count: count, outL: outL, outR: outR, logPeaks: canLogPeaks)
+            renderPitchedBus(r: r, w: w, count: count, outL: outL, outR: panSplit ? nil : outR, logPeaks: canLogPeaks)
         }
 
         var mGain = masterGainPtr.pointee

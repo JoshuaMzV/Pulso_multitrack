@@ -14,6 +14,7 @@ enum ShowSubmode {
 enum UserRole: String {
     case admin = "ADMIN"
     case leader = "LÍDER"
+    case subleader = "SUBLÍDER"
     case musician = "MÚSICO"
     case guest = "INVITADO"
 
@@ -21,6 +22,7 @@ enum UserRole: String {
         switch backendRole.lowercased() {
         case "admin": return .admin
         case "director", "lider", "líder": return .leader
+        case "subleader", "sublider", "sublíder": return .subleader
         case "user", "miembro", "musico", "músico": return .musician
         default: return .guest
         }
@@ -35,7 +37,7 @@ struct UserProfile {
     var groupName: String? = nil
 
     /// Admin, líder o sublíder: crean y editan setlists del equipo
-    var canManageTeamSetlists: Bool { role == .admin || role == .leader }
+    var canManageTeamSetlists: Bool { role == .admin || role == .leader || role == .subleader }
 
     init(username: String, role: UserRole, avatar: String, groupName: String? = nil) {
         self.username = username
@@ -76,6 +78,10 @@ final class ShowViewModel: ObservableObject {
     /// Tema: oscuro (escenario) o claro (ensayos, paleta de la web). Se recuerda en el dispositivo.
     @Published var isDarkMode: Bool = UserDefaults.standard.object(forKey: "pulso.darkMode") as? Bool ?? true {
         didSet { UserDefaults.standard.set(isDarkMode, forKey: "pulso.darkMode") }
+    }
+    /// PAN Split: Click y Guía solo a la derecha (R), música solo a la izquierda (L)
+    @Published var isPanSplitEnabled: Bool = MultitrackAudioEngine.shared.panSplitEnabled {
+        didSet { MultitrackAudioEngine.shared.setPanSplit(isPanSplitEnabled) }
     }
 
     // Dialogs & Modals
@@ -403,8 +409,7 @@ final class ShowViewModel: ObservableObject {
                 self.availableSetlists = fetched
                 self.isLoadingSetlists = false
 
-                // Solo se abre una setlist que este usuario puede ver: la activa si sigue visible o la
-                // última que eligió en este dispositivo. Si no hay ninguna, se queda vacío y elige él.
+                // Abrir la setlist activa si sigue visible, la última elegida por este usuario o la primera disponible
                 if let match = fetched.first(where: { $0.id == self.setlist.id }) {
                     let keepId = self.currentSong.id
                     self.setlist = match
@@ -414,11 +419,10 @@ final class ShowViewModel: ObservableObject {
                 } else if let lastId = self.rememberedSetlistId,
                           let remembered = fetched.first(where: { $0.id == lastId }) {
                     self.openSetlist(remembered)
+                } else if let firstSetlist = fetched.first {
+                    self.openSetlist(firstSetlist)
                 } else {
                     self.clearActiveSetlist()
-                    if self.isLoggedIn && !fetched.isEmpty {
-                        self.showingSetlistSelectorModal = true
-                    }
                 }
             } catch {
                 print("[PULSO SETLISTS] Error cargando setlists: \(error)")
