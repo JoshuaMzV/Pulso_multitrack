@@ -1076,43 +1076,43 @@ final class ShowViewModel: ObservableObject {
         let total = Double(max(jobs.count, 1))
         var failures = 0
         var completed = 0
-        let maxConcurrent = 4
+        var pending: [(job: StemDownloadJob, local: URL)] = []
 
+        for job in jobs {
+            let local = songDir.appendingPathComponent(job.filename)
+            guard local.standardizedFileURL.path.hasPrefix(rootPath) else {
+                failures += 1
+                completed += 1
+                continue
+            }
+            let size = (try? local.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            if size > 1024 {
+                completed += 1
+            } else {
+                pending.append((job, local))
+            }
+        }
+        if completed > 0 {
+            let progress = Double(completed) / total
+            for k in progressKeys { downloadProgress[k] = progress }
+        }
+
+        let maxConcurrent = 4
         await withTaskGroup(of: Bool.self) { group in
             var nextIdx = 0
-
-            func enqueueNext() {
-                while nextIdx < jobs.count {
-                    let job = jobs[nextIdx]
-                    nextIdx += 1
-                    let local = songDir.appendingPathComponent(job.filename)
-                    guard local.standardizedFileURL.path.hasPrefix(rootPath) else {
-                        failures += 1
-                        completed += 1
-                        continue
+            let initial = min(maxConcurrent, pending.count)
+            for _ in 0..<initial {
+                let item = pending[nextIdx]
+                nextIdx += 1
+                group.addTask {
+                    do {
+                        try await BackendAPIService.shared.downloadStem(from: item.job.remote, to: item.local)
+                        return true
+                    } catch {
+                        print("[PULSO DESCARGA] Falló \(item.job.filename): \(error)")
+                        return false
                     }
-                    let size = (try? local.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                    if size > 1024 {
-                        completed += 1
-                        let progress = Double(completed) / total
-                        for k in progressKeys { downloadProgress[k] = progress }
-                        continue
-                    }
-                    group.addTask {
-                        do {
-                            try await BackendAPIService.shared.downloadStem(from: job.remote, to: local)
-                            return true
-                        } catch {
-                            print("[PULSO DESCARGA] Falló \(job.filename): \(error)")
-                            return false
-                        }
-                    }
-                    return
                 }
-            }
-
-            for _ in 0..<maxConcurrent {
-                enqueueNext()
             }
 
             for await ok in group {
@@ -1120,7 +1120,19 @@ final class ShowViewModel: ObservableObject {
                 completed += 1
                 let progress = Double(completed) / total
                 for k in progressKeys { downloadProgress[k] = progress }
-                enqueueNext()
+                if nextIdx < pending.count {
+                    let item = pending[nextIdx]
+                    nextIdx += 1
+                    group.addTask {
+                        do {
+                            try await BackendAPIService.shared.downloadStem(from: item.job.remote, to: item.local)
+                            return true
+                        } catch {
+                            print("[PULSO DESCARGA] Falló \(item.job.filename): \(error)")
+                            return false
+                        }
+                    }
+                }
             }
         }
 

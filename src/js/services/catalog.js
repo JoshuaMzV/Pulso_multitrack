@@ -1243,6 +1243,41 @@ export async function loadSongsAndSetlists() {
       serverReachable = true;
       const savedSetlists = await slRes.json();
       if (Array.isArray(savedSetlists) && savedSetlists.length > 0) {
+        for (const sl of savedSetlists) {
+          if (!Array.isArray(sl.songs)) continue;
+          for (const song of sl.songs) {
+            if (Array.isArray(song.stems) && song.stems.length > 0 && typeof song.stems[0] === 'object') {
+              const rawStems = song.stems;
+              song.backendStems = song.backendStems || rawStems.map(st => ({
+                id: st.id || st.category || 'other',
+                label: st.label || (st.id || st.category || 'STEM').toUpperCase(),
+                category: st.category || 'other',
+                filename: st.filename || st.original || '',
+                original: st.original || st.filename || '',
+                url: st.url || undefined,
+                gain: typeof st.gain === 'number' ? st.gain : 0.75,
+                color: st.color || st.colorHex || undefined,
+                bus: st.bus,
+              }));
+              song.stems = song.backendStems.map(st => st.id);
+            }
+            if (Array.isArray(song.sections)) {
+              song.sections = song.sections.map(sec => ({
+                ...sec,
+                bar: typeof sec.bar === 'number' ? sec.bar : Math.max(0, Number(sec.startBar || 1) - 1),
+                len: typeof sec.len === 'number' ? sec.len : Number(sec.lengthBars || 8),
+                color: sec.color || sec.colorHex || '#3B82F6',
+              }));
+            }
+            if (!song.total16ths && Array.isArray(song.sections) && song.sections.length > 0) {
+              const last = song.sections[song.sections.length - 1];
+              song.total16ths = Math.max(64, (last.bar + last.len) * 16);
+            }
+            if (!song.folderId && (song.extractedFolder || song.id)) {
+              song.folderId = song.extractedFolder || song.id;
+            }
+          }
+        }
         state.ALL_SETLISTS = savedSetlists;
         loadedSaved = true;
         const storageKey = getSetlistStorageKey();

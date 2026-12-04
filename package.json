@@ -13,6 +13,7 @@
     "android:open": "cap open android",
     "ios:open": "cap open ios",
     "dev": "node scripts/dev.cjs",
+    "dev:remote": "node scripts/dev.cjs --remote",
     "build": "node scripts/build.cjs",
     "tunnel": "node scripts/tunnel.cjs",
     "test": "npm run vendor && node scripts/check-source.cjs && node scripts/python.cjs -m unittest discover -s tests -p \"test_*.py\"",
