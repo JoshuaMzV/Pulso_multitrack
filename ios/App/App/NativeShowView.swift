@@ -172,7 +172,6 @@ struct RedundancyModalView: View {
     @ObservedObject var vm: ShowViewModel
     @State private var codeInput: String = ""
     @State private var showingScanner: Bool = false
-    @State private var selectedSectionIdx: Int = 0
 
     var body: some View {
         ZStack {
@@ -180,10 +179,10 @@ struct RedundancyModalView: View {
                 .ignoresSafeArea()
                 .onTapGesture { vm.showRedundancyModal = false }
 
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(spacing: 14) {
                 HStack {
-                    Text("Redundancia A/B en vivo")
-                        .font(.system(size: 16, weight: .heavy))
+                    Text("VINCULAR A/B EN VIVO")
+                        .font(.system(size: 15, weight: .heavy))
                         .foregroundColor(PulsoTheme.ink)
                     Spacer()
                     Button(action: { vm.showRedundancyModal = false }) {
@@ -194,18 +193,20 @@ struct RedundancyModalView: View {
                     }
                 }
 
-                Text("Carga la misma canción en ambos equipos (misma cuenta o grupo). Crea sala en el Principal o escanea/escribe el código en el Respaldo.")
+                Text("Carga la misma canción en ambos equipos. Crea sala en uno y escanea el QR o escribe el código en el otro.")
                     .font(.system(size: 12))
                     .foregroundColor(PulsoTheme.textDim)
+                    .multilineTextAlignment(.center)
 
                 HStack(spacing: 8) {
-                    TextField("Código (ej. A1B2C3)", text: $codeInput)
+                    TextField("CÓDIGO (EJ. A1B2C3)", text: $codeInput)
                         .textInputAutocapitalization(.characters)
                         .autocorrectionDisabled(true)
-                        .padding(8)
+                        .padding(9)
                         .background(PulsoTheme.blackBox)
-                        .cornerRadius(6)
+                        .cornerRadius(8)
                         .foregroundColor(PulsoTheme.ink)
+                        .font(.system(size: 14, weight: .bold, design: .monospaced))
 
                     Button("Crear") { vm.createRedundancyRoom() }
                         .buttonStyle(.borderedProminent)
@@ -233,25 +234,24 @@ struct RedundancyModalView: View {
                 }
 
                 if vm.isRedundancyLinked, let qrImage = generateQRCode(from: "PULSO:AB:\(vm.redundancyCode)") {
-                    HStack(spacing: 14) {
+                    VStack(spacing: 8) {
                         Image(uiImage: qrImage)
                             .interpolation(.none)
                             .resizable()
-                            .frame(width: 112, height: 112)
+                            .frame(width: 140, height: 140)
                             .background(Color.white)
-                            .cornerRadius(6)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("CÓDIGO DE SALA")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundColor(PulsoTheme.textDim)
-                            Text(vm.redundancyCode)
-                                .font(.system(size: 24, weight: .heavy, design: .monospaced))
-                                .foregroundColor(PulsoTheme.amber)
-                            Text(vm.redundancyStatus)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(PulsoTheme.ink)
-                        }
+                            .cornerRadius(8)
+                        Text(vm.redundancyCode)
+                            .font(.system(size: 24, weight: .heavy, design: .monospaced))
+                            .foregroundColor(PulsoTheme.amber)
+                        Text(vm.redundancyStatus)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(PulsoTheme.ink)
                     }
+                    .padding(12)
+                    .frame(maxWidth: .infinity)
+                    .background(PulsoTheme.blackBox.opacity(0.6))
+                    .cornerRadius(10)
                 } else {
                     Text(vm.redundancyStatus)
                         .font(.system(size: 12, weight: .semibold))
@@ -259,28 +259,6 @@ struct RedundancyModalView: View {
                 }
 
                 if vm.isRedundancyLinked {
-                    Text(vm.redundancyIsAudioActive
-                         ? "🔊 SALIDA ACTIVA (sonando en PA y audífonos)"
-                         : "🔇 RESPALDO SILENCIOSO (reproduciendo sin salida)")
-                        .font(.system(size: 12.5, weight: .heavy))
-                        .foregroundColor(vm.redundancyIsAudioActive ? Color.green : PulsoTheme.amber)
-
-                    HStack(spacing: 8) {
-                        Button("Iniciar ambos") { vm.redundancyStart() }
-                            .buttonStyle(.borderedProminent)
-                            .tint(PulsoTheme.amber)
-                            .disabled(!vm.redundancyIsAudioActive || !vm.redundancyConnected || vm.redundancyPlaying)
-
-                        Button("Detener") { vm.redundancyStop() }
-                            .buttonStyle(.bordered)
-                            .disabled(!vm.redundancyIsAudioActive || !vm.redundancyPlaying)
-
-                        Button("Switch A↔B") { vm.redundancyTakeover() }
-                            .buttonStyle(.borderedProminent)
-                            .tint(Color.blue)
-                            .disabled(!vm.redundancyConnected)
-                    }
-
                     Toggle("Auto-respaldo si se cae el equipo activo", isOn: Binding(
                         get: { vm.redundancyAutoFailover },
                         set: { vm.setRedundancyAutoFailover($0) }
@@ -288,30 +266,9 @@ struct RedundancyModalView: View {
                     .font(.system(size: 12))
                     .foregroundColor(PulsoTheme.ink)
 
-                    if !vm.currentSong.sections.isEmpty {
-                        HStack(spacing: 8) {
-                            Picker("Sección", selection: $selectedSectionIdx) {
-                                ForEach(vm.currentSong.sections.indices, id: \.self) { idx in
-                                    Text(vm.currentSong.sections[idx].name).tag(idx)
-                                }
-                            }
-                            .pickerStyle(.menu)
-
-                            Button("Programar salto") { vm.redundancyJump(sectionIndex: selectedSectionIdx) }
-                                .buttonStyle(.bordered)
-                                .disabled(!vm.redundancyIsAudioActive || !vm.redundancyConnected || !vm.isPlaying)
-
-                            Spacer()
-
-                            Button("Desvincular") { vm.leaveRedundancyRoom() }
-                                .buttonStyle(.bordered)
-                                .foregroundColor(.red)
-                        }
-                    } else {
-                        Button("Desvincular") { vm.leaveRedundancyRoom() }
-                            .buttonStyle(.bordered)
-                            .foregroundColor(.red)
-                    }
+                    Button("Desvincular sala") { vm.leaveRedundancyRoom() }
+                        .buttonStyle(.bordered)
+                        .foregroundColor(.red)
                 }
 
                 if let err = vm.redundancyError {
@@ -320,11 +277,11 @@ struct RedundancyModalView: View {
                         .foregroundColor(.red)
                 }
             }
-            .padding(18)
-            .frame(maxWidth: 460)
+            .padding(20)
+            .frame(maxWidth: 420)
             .background(PulsoTheme.raise)
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(PulsoTheme.line2, lineWidth: 1))
-            .cornerRadius(12)
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(PulsoTheme.line2, lineWidth: 1))
+            .cornerRadius(14)
             .padding(20)
         }
         .onAppear {

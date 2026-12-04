@@ -717,6 +717,14 @@ final class ShowViewModel: ObservableObject {
             transportMessage = "Elige una setlist para empezar."
             return
         }
+        if !isPlaying && isRedundancyLinked && redundancyConnected && redundancyIsAudioActive && !redundancyPlaying {
+            redundancyStart()
+            return
+        }
+        performLocalTogglePlayPause()
+    }
+
+    private func performLocalTogglePlayPause() {
         if MultitrackAudioEngine.shared.hasLoadedTracks {
             if isPlaying {
                 MultitrackAudioEngine.shared.pause()
@@ -732,13 +740,21 @@ final class ShowViewModel: ObservableObject {
         }
     }
 
-    func stop() {
+    func stop(fromRedundancy: Bool = false) {
+        let shouldNotifyRedundancy = !fromRedundancy && isRedundancyLinked && redundancyIsAudioActive && redundancyPlaying
         isPlaying = false
         fallbackSeconds = 0.0
         musicalPosition.update(0)
         activeSectionIndex = 0
         MultitrackAudioEngine.shared.stop()
         stopPositionTimer()
+        if shouldNotifyRedundancy {
+            Task {
+                if let res = try? await sendRedundancy(action: "stop", code: redundancyActiveCode) {
+                    await handleRedundancyResponse(res)
+                }
+            }
+        }
     }
 
     func jumpToSection(index: Int) {
@@ -1497,6 +1513,7 @@ final class ShowViewModel: ObservableObject {
     private var redundancyLastJumpSeq: Int = 0
     private var redundancyWasPlaying: Bool = false
     private var redundancyBoundSongId: String = ""
+    private var redundancyAutoClosedModal: Bool = false
 
     var isRedundancyLinked: Bool {
         !redundancyActiveCode.isEmpty
@@ -1561,6 +1578,7 @@ final class ShowViewModel: ObservableObject {
         redundancyStartMs = nil
         redundancyLastJumpSeq = 0
         redundancyWasPlaying = false
+        redundancyAutoClosedModal = false
         redundancyBoundSongId = currentSong.id
 
         do {
@@ -1627,8 +1645,13 @@ final class ShowViewModel: ObservableObject {
         if let auto = res.autoFailover { redundancyAutoFailover = auto }
 
         let roleText = res.primary ? "Principal" : "Respaldo"
-        let linkText = res.connected ? "vinculado" : "esperando respaldo"
+        let linkText = res.connected ? "Vinculado" : "Esperando al otro equipo..."
         redundancyStatus = "\(roleText) · \(linkText)"
+
+        if res.connected && !redundancyAutoClosedModal {
+            redundancyAutoClosedModal = true
+            showRedundancyModal = false
+        }
 
         let newEpoch = res.epoch ?? 1
         if newEpoch != redundancyEpoch {
@@ -1640,7 +1663,7 @@ final class ShowViewModel: ObservableObject {
         }
 
         if !redundancyPlaying && isPlaying && redundancyWasPlaying {
-            stop()
+            stop(fromRedundancy: true)
         }
         redundancyWasPlaying = redundancyPlaying
 
@@ -1654,8 +1677,8 @@ final class ShowViewModel: ObservableObject {
                 redundancyStartWorkItem?.cancel()
                 let work = DispatchWorkItem { [weak self] in
                     guard let self, self.redundancyActiveCode == res.code, !self.isPlaying else { return }
-                    self.stop()
-                    self.togglePlayPause()
+                    self.stop(fromRedundancy: true)
+                    self.performLocalTogglePlayPause()
                 }
                 redundancyStartWorkItem = work
                 DispatchQueue.main.asyncAfter(deadline: .now() + delaySec, execute: work)

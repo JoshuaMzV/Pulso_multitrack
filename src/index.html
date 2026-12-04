@@ -51,6 +51,7 @@
 
   <div class="top-right-bar">
     <button type="button" class="btn btn-ghost btn-sm" id="btnRedundancy" aria-haspopup="dialog">A/B</button>
+    <button type="button" class="btn btn-sm" id="btnRedundancySwitch" style="display:none;background:#10b981;color:#052e16;border:1px solid #34d399;font-weight:800;gap:5px;" title="Cambiar salida de audio entre Principal y Respaldo">⇄ SWITCH</button>
     <div id="headerAccountSlot"></div>
     <div class="user-menu-wrapper" id="userMenuWrapper">
       <button class="role-toggle" id="roleToggleBtn" title="Gestionar cuenta y rol">
@@ -995,29 +996,26 @@
 
   </div>
 
-<dialog id="redundancyPanel" class="eq-panel" aria-labelledby="redundancyTitle">
-  <form method="dialog"><strong id="redundancyTitle">Redundancia A/B en vivo</strong><button aria-label="Cerrar">×</button></form>
-  <p>Carga la misma canción en ambos equipos (misma cuenta o mismo grupo). Crea sala en el Principal y escanea el QR o escribe el código en el Respaldo.</p>
-  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-    <label style="flex:1;min-width:120px;">Código <input type="text" maxlength="8" autocomplete="off" autocapitalize="none" placeholder="Ej. A1B2C3"></label>
-    <button type="button" data-action="create">Crear sala</button>
-    <button type="button" data-action="join">Unirse</button>
-    <button type="button" data-action="scan">Escanear QR</button>
+<dialog id="redundancyPanel" class="eq-panel" aria-labelledby="redundancyTitle" style="margin:auto;max-width:420px;width:92vw;background:var(--card,#14161a);color:var(--ink,#f3f4f6);border:1px solid var(--line2,#2f343d);border-radius:14px;padding:18px;box-shadow:0 24px 60px rgba(0,0,0,0.65);">
+  <form method="dialog" style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+    <strong id="redundancyTitle" style="font-size:15px;letter-spacing:0.04em;">VINCULAR A/B EN VIVO</strong>
+    <button class="btn btn-ghost btn-sm" aria-label="Cerrar" style="min-width:28px;padding:2px 8px;">×</button>
+  </form>
+  <p style="font-size:12px;color:var(--mut,#9ca3af);margin:0 0 12px 0;">Carga la misma canción en ambos equipos. Crea sala en uno y escanea el QR o escribe el código en el otro.</p>
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
+    <input type="text" maxlength="8" autocomplete="off" autocapitalize="none" placeholder="CÓDIGO (EJ. A1B2C3)" style="flex:1;min-width:130px;padding:8px 10px;border-radius:8px;border:1px solid var(--line2,#2f343d);background:var(--bg,#0c0d10);color:var(--ink,#f3f4f6);font-family:var(--mono);font-size:14px;text-transform:uppercase;letter-spacing:0.12em;">
+    <button type="button" class="btn btn-amber btn-sm" data-action="create">Crear sala</button>
+    <button type="button" class="btn btn-ghost btn-sm" data-action="join">Unirse</button>
+    <button type="button" class="btn btn-ghost btn-sm" data-action="scan">QR</button>
   </div>
-  <div data-qr style="display:none;justify-content:center;padding:8px 0;"></div>
-  <video data-qr-video playsinline muted style="display:none;width:100%;max-height:200px;border-radius:8px;background:#000;"></video>
-  <p role="status" aria-live="polite">Sin vincular.</p>
-  <p data-audio-state style="font-weight:700;margin:4px 0;"></p>
-  <div style="display:flex;gap:8px;flex-wrap:wrap;">
-    <button type="button" data-action="start" disabled>Iniciar ambos</button>
-    <button type="button" data-action="stop" disabled>Detener</button>
-    <button type="button" data-action="takeover" disabled>Switch A↔B (Tomar control)</button>
-  </div>
-  <label style="display:flex;align-items:center;gap:6px;margin:6px 0;"><input type="checkbox" data-autofailover checked> Auto-respaldo si se cae el equipo activo</label>
-  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-    <label style="flex:1;">Sección <select></select></label>
-    <button type="button" data-action="jump" disabled>Programar salto</button>
-    <button type="button" data-action="leave">Desvincular</button>
+  <div data-qr style="display:none;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:14px;margin:8px 0;background:rgba(255,255,255,0.03);border:1px solid var(--line2,#2f343d);border-radius:10px;"></div>
+  <video data-qr-video playsinline muted style="display:none;width:100%;max-height:210px;border-radius:8px;background:#000;margin-bottom:8px;"></video>
+  <p role="status" aria-live="polite" style="font-size:12px;font-weight:700;margin:6px 0;text-align:center;color:var(--ink,#f3f4f6);">Sin vincular.</p>
+  <label style="display:flex;align-items:center;justify-content:center;gap:8px;margin:10px 0;font-size:12px;color:var(--mut,#9ca3af);cursor:pointer;">
+    <input type="checkbox" data-autofailover checked> Auto-respaldo si se cae el equipo activo
+  </label>
+  <div style="display:flex;justify-content:center;margin-top:8px;">
+    <button type="button" class="btn btn-ghost btn-sm" data-action="leave" style="color:#ef4444;border-color:rgba(239,68,68,0.35);">Desvincular sala</button>
   </div>
 </dialog>
 <script type="module" src="js/main.js"></script>

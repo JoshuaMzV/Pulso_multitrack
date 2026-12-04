@@ -3,6 +3,7 @@ import { createJumpQueue } from '../audio/redundancy.js';
 import { jumpTo, play, stopAll } from '../audio/transport.js';
 import { getAuthToken } from '../services/auth.js';
 import { state } from '../state/store.js';
+import { say } from './show.js';
 import { renderQrSvg, scanQrCode } from './qr.js';
 
 function getSongId(song) {
@@ -26,18 +27,13 @@ function parseRoomCode(raw) {
 
 export function initializeRedundancy() {
   const button = document.getElementById('btnRedundancy');
+  const switchButton = document.getElementById('btnRedundancySwitch');
   const panel = document.getElementById('redundancyPanel');
   const status = panel.querySelector('[role=status]');
-  const audioStateEl = panel.querySelector('[data-audio-state]');
   const codeInput = panel.querySelector('input[type=text]');
-  const sectionInput = panel.querySelector('select');
   const qrBox = panel.querySelector('[data-qr]');
   const qrVideo = panel.querySelector('[data-qr-video]');
   const autoFailoverCheck = panel.querySelector('[data-autofailover]');
-  const startButton = panel.querySelector('[data-action=start]');
-  const stopButton = panel.querySelector('[data-action=stop]');
-  const takeoverButton = panel.querySelector('[data-action=takeover]');
-  const jumpButton = panel.querySelector('[data-action=jump]');
   const panRow = document.getElementById('panSplitRow');
   const panSwitch = document.getElementById('panSplitSwitch');
 
@@ -77,14 +73,35 @@ export function initializeRedundancy() {
     qrVideo.style.display = 'none';
   }
 
-  function updateHeaderBadge(data) {
+  function updateHeaderUI(data) {
     if (!session || !data) {
       button.textContent = 'A/B';
-      button.classList.remove('btn-amber');
+      button.style.background = '';
+      button.style.color = '';
+      button.style.borderColor = '';
+      if (switchButton) switchButton.style.display = 'none';
       return;
     }
-    button.textContent = data.isAudioActive ? 'A/B · ACTIVO' : 'A/B · RESPALDO';
-    button.classList.toggle('btn-amber', Boolean(data.isAudioActive));
+    const active = Boolean(data.isAudioActive);
+    button.textContent = data.connected ? (active ? 'A/B · ON' : 'A/B · STBY') : 'A/B · ESPERA';
+    button.style.background = data.connected ? (active ? '#f59e0b' : 'rgba(245,158,11,0.16)') : 'rgba(245,158,11,0.12)';
+    button.style.color = data.connected && active ? '#060709' : '#f59e0b';
+    button.style.borderColor = '#f59e0b';
+
+    if (switchButton) {
+      switchButton.style.display = data.connected ? 'inline-flex' : 'none';
+      if (active) {
+        switchButton.textContent = '⇄ ACTIVO (PASAR A B)';
+        switchButton.style.background = '#10b981';
+        switchButton.style.color = '#052e16';
+        switchButton.style.borderColor = '#34d399';
+      } else {
+        switchButton.textContent = '⇄ TOMAR CONTROL';
+        switchButton.style.background = '#0ea5e9';
+        switchButton.style.color = '#082f49';
+        switchButton.style.borderColor = '#38bdf8';
+      }
+    }
   }
 
   async function request(current, action, extra = {}) {
@@ -130,33 +147,33 @@ export function initializeRedundancy() {
       current.transpose = state.transposeSemitones;
       current.fingerprint = nextFingerprint;
       current.tickMs = state.stepSec() * 1000;
-      populateSections(current.sections);
       await request(current, 'song', { songId: current.songId, fingerprint: nextFingerprint });
       return;
     }
 
-    // Control de ganancia maestra silenciosa (standby vs active)
-    setRedundancyAudioActive(Boolean(data.isAudioActive));
-    updateHeaderBadge(data);
+    current.connected = Boolean(data.connected);
+    current.isAudioActive = Boolean(data.isAudioActive);
+    current.playing = Boolean(data.playing);
+
+    setRedundancyAudioActive(current.isAudioActive);
+    updateHeaderUI(data);
 
     codeInput.value = current.code.toUpperCase();
-    qrBox.innerHTML = renderQrSvg(`PULSO:AB:${current.code.toUpperCase()}`);
+    qrBox.innerHTML = `${renderQrSvg(`PULSO:AB:${current.code.toUpperCase()}`, 148)}<div style="font-family:var(--mono);font-size:20px;font-weight:800;letter-spacing:0.18em;color:#f59e0b;">${current.code.toUpperCase()}</div>`;
     qrBox.style.display = 'flex';
     autoFailoverCheck.checked = Boolean(data.autoFailover);
 
     const roleLabel = data.primary ? 'Principal' : 'Respaldo';
-    const linkLabel = data.connected ? 'vinculado' : 'esperando respaldo';
+    const linkLabel = data.connected ? 'Vinculado' : 'Esperando al otro equipo...';
     status.textContent = `${roleLabel} · ${linkLabel}`;
-    audioStateEl.textContent = data.isAudioActive
-      ? '🔊 SALIDA ACTIVA (sonando en PA y audífonos)'
-      : '🔇 RESPALDO SILENCIOSO (reproduciendo sin salida)';
-    audioStateEl.style.color = data.isAudioActive ? '#10b981' : '#f59e0b';
 
-    const canControl = Boolean(data.isAudioActive);
-    startButton.disabled = !canControl || !data.connected || Boolean(data.playing);
-    stopButton.disabled = !canControl || !data.playing;
-    takeoverButton.disabled = !data.connected;
-    jumpButton.disabled = !canControl || !data.connected || !state.isPlaying || !data.start || data.now < data.start;
+    // Al conectarse ambos equipos por primera vez, cerrar el modal para dejar usar toda la UI libremente
+    if (data.connected && !current.autoClosedModal) {
+      current.autoClosedModal = true;
+      closeScanner();
+      if (panel.open) panel.close();
+      say?.('A/B VINCULADO — USA PLAY/STOP Y SWITCH EN LA BARRA');
+    }
 
     if (data.epoch !== current.epoch) {
       current.epoch = data.epoch;
@@ -168,7 +185,7 @@ export function initializeRedundancy() {
     }
 
     if (!data.playing && state.isPlaying && current.wasPlaying) {
-      stopAll();
+      stopAll(true);
     }
     current.wasPlaying = Boolean(data.playing);
 
@@ -181,12 +198,12 @@ export function initializeRedundancy() {
       }
     }
 
-    if (data.jump && data.jump.seq > current.lastJumpSeq && (canControl || data.ack || !data.isAudioActive)) {
+    if (data.jump && data.jump.seq > current.lastJumpSeq && (current.isAudioActive || data.ack || !data.isAudioActive)) {
       const jump = data.jump;
       if (!data.isAudioActive && !data.ack) {
         await request(current, 'ack', { seq: jump.seq });
       }
-      if (canControl || data.ack) {
+      if (current.isAudioActive || data.ack) {
         const elapsed = Math.max(0, Math.floor((performance.now() - current.startLocal) / current.tickMs));
         current.queue.advance(elapsed);
         const accepted = current.queue.receive(jump);
@@ -204,19 +221,6 @@ export function initializeRedundancy() {
         }
       }
     }
-
-    if (data.jump && data.jump.seq === current.lastJumpSeq) {
-      status.textContent += ` · salto #${data.jump.seq} programado`;
-    }
-  }
-
-  function populateSections(sections) {
-    sectionInput.replaceChildren(...sections.map((section, index) => {
-      const option = document.createElement('option');
-      option.value = String(index);
-      option.textContent = section.name;
-      return option;
-    }));
   }
 
   async function poll(current) {
@@ -237,12 +241,29 @@ export function initializeRedundancy() {
       session = null;
     }
     setRedundancyAudioActive(true);
-    updateHeaderBadge(null);
+    updateHeaderUI(null);
     qrBox.style.display = 'none';
     qrBox.innerHTML = '';
-    audioStateEl.textContent = '';
-    startButton.disabled = stopButton.disabled = takeoverButton.disabled = jumpButton.disabled = true;
   }
+
+  state.redundancyTransportHook = {
+    shouldInterceptPlay: () => Boolean(session && session.connected && session.isAudioActive && !session.playing),
+    onPlay: async () => {
+      if (!session) return;
+      try {
+        await receive(session, await request(session, 'start', { position16ths: 0 }));
+      } catch (err) {
+        say?.(err.message);
+      }
+    },
+    shouldInterceptStop: () => Boolean(session && session.isAudioActive && session.playing),
+    onStop: async () => {
+      if (!session) return;
+      try {
+        await receive(session, await request(session, 'stop'));
+      } catch (_) {}
+    },
+  };
 
   async function pair(action, forcedCode = '') {
     if (!state.SONG || state.audioLoading || state.isPlaying || !Object.keys(state.REAL_STEM_BUFFERS).length) {
@@ -255,7 +276,6 @@ export function initializeRedundancy() {
     const song = state.SONG;
     const songId = getSongId(song);
     const sections = song.sections || [];
-    if (!sections.length) throw new Error('La canción no tiene secciones en Arranger.');
     const fingerprint = await computeSongFingerprint(song);
 
     const current = {
@@ -272,6 +292,10 @@ export function initializeRedundancy() {
       epoch: 0,
       lastJumpSeq: 0,
       wasPlaying: false,
+      autoClosedModal: false,
+      connected: false,
+      isAudioActive: true,
+      playing: false,
     };
 
     const data = await request(current, action);
@@ -279,7 +303,6 @@ export function initializeRedundancy() {
     current.code = data.code;
     current.queue = createJumpQueue({ sessionId: data.code, showHash: fingerprint });
     current.queue.match(current.queue.hello);
-    populateSections(sections);
     session = current;
     await receive(current, data);
     poll(current);
@@ -287,6 +310,17 @@ export function initializeRedundancy() {
 
   button.addEventListener('click', () => panel.showModal());
   panel.addEventListener('close', closeScanner);
+
+  if (switchButton) {
+    switchButton.addEventListener('click', async () => {
+      if (!session) return;
+      try {
+        await receive(session, await request(session, 'takeover'));
+      } catch (err) {
+        say?.(err.message);
+      }
+    });
+  }
 
   autoFailoverCheck.addEventListener('change', async () => {
     if (!session) return;
@@ -329,29 +363,10 @@ export function initializeRedundancy() {
         leave();
         status.textContent = 'Sala desvinculada.';
       }
-      const current = session;
-      if (action === 'start' && current) {
-        await receive(current, await request(current, 'start', { position16ths: 0 }));
-      }
-      if (action === 'stop' && current) {
-        stopAll();
-        await receive(current, await request(current, 'stop'));
-      }
-      if (action === 'takeover' && current) {
-        await receive(current, await request(current, 'takeover'));
-      }
-      if (action === 'jump' && current) {
-        const elapsed = performance.now() - current.startLocal;
-        const executeAt = Math.ceil((elapsed + 3000) / (current.tickMs * 16)) * 16;
-        await receive(current, await request(current, 'jump', {
-          tickMs: current.tickMs,
-          command: { executeAt, songId: current.songId, sectionId: sectionInput.value },
-        }));
-      }
     } catch (error) {
       status.textContent = error.message;
     } finally {
-      if (['create', 'join', 'scan', 'leave'].includes(action)) control.disabled = false;
+      control.disabled = false;
     }
   });
 }

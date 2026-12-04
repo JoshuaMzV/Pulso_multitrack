@@ -227,6 +227,10 @@ export async function togglePlay() {
   if (state.isPlaying) {
     pause();
   } else {
+    if (state.redundancyTransportHook?.shouldInterceptPlay?.()) {
+      await state.redundancyTransportHook.onPlay();
+      return;
+    }
     state.isStartingPlay = true;
     try {
       await play();
@@ -341,10 +345,13 @@ export function pause() {
 
 
 
-export function stopAll() {
+export function stopAll(fromRedundancy = false) {
   state.pausedBeat = 0; state.current16th = 0; hardStop(); updateTransport(); say('STOP — COMPÁS 1');
   drawHeroWaveform();
   document.querySelectorAll('.b-flash-dot').forEach(d => d.classList.remove('on'));
+  if (!fromRedundancy && state.redundancyTransportHook?.shouldInterceptStop?.()) {
+    state.redundancyTransportHook.onStop();
+  }
 }
 
 

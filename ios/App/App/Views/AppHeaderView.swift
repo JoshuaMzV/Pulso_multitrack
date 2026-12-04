@@ -88,7 +88,7 @@ struct AppHeaderView: View {
                 HStack(spacing: 8) {
                     // A/B Redundancy Modal
                     Button(action: { vm.showRedundancyModal = true }) {
-                        Text(vm.isRedundancyLinked ? (vm.redundancyIsAudioActive ? "A/B ON" : "A/B STBY") : "A/B")
+                        Text(vm.isRedundancyLinked ? (vm.redundancyConnected ? (vm.redundancyIsAudioActive ? "A/B ON" : "A/B STBY") : "A/B ...") : "A/B")
                             .font(.system(size: 10.5, weight: .bold))
                             .foregroundColor(vm.isRedundancyLinked ? (vm.redundancyIsAudioActive ? Color(hex: 0x060709) : PulsoTheme.amber) : PulsoTheme.textDim)
                             .padding(.horizontal, 8)
@@ -99,6 +99,23 @@ struct AppHeaderView: View {
                                     .stroke(vm.isRedundancyLinked ? PulsoTheme.amber : PulsoTheme.line2, lineWidth: 1)
                             )
                             .cornerRadius(6)
+                    }
+
+                    // Switch A↔B en vivo (visible solo cuando está vinculado)
+                    if vm.isRedundancyLinked && vm.redundancyConnected {
+                        Button(action: { vm.redundancyTakeover() }) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.left.arrow.right")
+                                    .font(.system(size: 10, weight: .black))
+                                Text(vm.redundancyIsAudioActive ? "ACTIVO" : "TOMAR")
+                                    .font(.system(size: 10, weight: .heavy))
+                            }
+                            .foregroundColor(vm.redundancyIsAudioActive ? Color(hex: 0x052e16) : Color(hex: 0x082f49))
+                            .padding(.horizontal, 8)
+                            .frame(height: 32)
+                            .background(vm.redundancyIsAudioActive ? Color(hex: 0x10B981) : Color(hex: 0x38BDF8))
+                            .cornerRadius(6)
+                        }
                     }
 
                     // In Edition Mode: + SUBIR CANCIÓN
