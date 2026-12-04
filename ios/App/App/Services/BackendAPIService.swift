@@ -490,7 +490,9 @@ final class BackendAPIService {
         songId: String,
         extra: [String: Any] = [:]
     ) async throws -> RedundancyResponseDTO {
-        let url = baseURL.appendingPathComponent("api/redundancy")
+        guard let url = URL(string: "\(baseURL)/api/redundancy") else {
+            throw APIError.invalidURL
+        }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -509,7 +511,7 @@ final class BackendAPIService {
 
         let (data, response) = try await performRequest(req)
         guard let http = response as? HTTPURLResponse else {
-            throw APIError.invalidResponse
+            throw APIError.serverError("Respuesta inválida del servidor")
         }
         guard http.statusCode == 200 else {
             let msg = parseErrorMessage(from: data) ?? "Error HTTP \(http.statusCode)"
