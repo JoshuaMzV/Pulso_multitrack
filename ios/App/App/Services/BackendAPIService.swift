@@ -356,7 +356,7 @@ final class BackendAPIService {
 
     // MARK: - Multitrack Upload API
 
-    /// Sube un archivo .zip de multitrack con sus metadatos y mapeo de stems al servidor
+    /// Sube un archivo .zip de multitrack con sus metadatos y mapeo de stems al servidor (usa chunks de 8 MB si pesa > 8 MB)
     func uploadSong(
         title: String,
         artist: String,
@@ -367,6 +367,74 @@ final class BackendAPIService {
         coverData: Data? = nil,
         stemsMappingJson: String? = nil
     ) async throws -> CloudSong {
+        struct UploadResponse: Codable {
+            let status: String?
+            let message: String?
+            let song: CloudSong?
+        }
+
+        let chunkSize = 8 * 1024 * 1024
+        if zipData.count > chunkSize {
+            let uploadId = "ios_\(Int(Date().timeIntervalSince1970))_\(UUID().uuidString.prefix(6))"
+            let totalChunks = Int(ceil(Double(zipData.count) / Double(chunkSize)))
+            guard let chunkUrl = URL(string: "\(baseURL)/api/upload-chunk") else {
+                throw APIError.invalidURL
+            }
+            var lastData = Data()
+            for idx in 0..<totalChunks {
+                let start = idx * chunkSize
+                let end = min(start + chunkSize, zipData.count)
+                let slice = zipData.subdata(in: start..<end)
+                let boundary = "Boundary-\(UUID().uuidString)"
+                var req = URLRequest(url: chunkUrl)
+                req.httpMethod = "POST"
+                req.timeoutInterval = 300.0
+                req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+
+                var body = Data()
+                func addField(_ name: String, _ value: String) {
+                    body.append("--\(boundary)\r\n".data(using: .utf8)!)
+                    body.append("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".data(using: .utf8)!)
+                    body.append("\(value)\r\n".data(using: .utf8)!)
+                }
+                addField("uploadId", uploadId)
+                addField("chunkIndex", String(idx))
+                addField("totalChunks", String(totalChunks))
+                if idx == totalChunks - 1 {
+                    addField("title", title)
+                    addField("artist", artist)
+                    addField("bpm", String(bpm))
+                    addField("key", key)
+                    if let mapping = stemsMappingJson { addField("stems", mapping) }
+                    if let cover = coverData {
+                        body.append("--\(boundary)\r\n".data(using: .utf8)!)
+                        body.append("Content-Disposition: form-data; name=\"cover\"; filename=\"cover.jpg\"\r\n".data(using: .utf8)!)
+                        body.append("Content-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
+                        body.append(cover)
+                        body.append("\r\n".data(using: .utf8)!)
+                    }
+                }
+                body.append("--\(boundary)\r\n".data(using: .utf8)!)
+                body.append("Content-Disposition: form-data; name=\"chunk\"; filename=\"part_\(idx)\"\r\n".data(using: .utf8)!)
+                body.append("Content-Type: application/octet-stream\r\n\r\n".data(using: .utf8)!)
+                body.append(slice)
+                body.append("\r\n".data(using: .utf8)!)
+                body.append("--\(boundary)--\r\n".data(using: .utf8)!)
+                req.httpBody = body
+
+                let (data, response) = try await performRequest(req)
+                guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                    let msg = parseErrorMessage(from: data) ?? "Error en fragmento \(idx + 1)/\(totalChunks)"
+                    throw APIError.serverError(msg)
+                }
+                lastData = data
+            }
+            if let upRes = try? JSONDecoder().decode(UploadResponse.self, from: lastData), let song = upRes.song {
+                return song
+            }
+            return try JSONDecoder().decode(CloudSong.self, from: lastData)
+        }
+
         guard let url = URL(string: "\(baseURL)/api/upload") else {
             throw APIError.invalidURL
         }
@@ -416,12 +484,6 @@ final class BackendAPIService {
             throw APIError.serverError(msg)
         }
 
-        struct UploadResponse: Codable {
-            let status: String?
-            let message: String?
-            let song: CloudSong?
-        }
-
         if let upRes = try? JSONDecoder().decode(UploadResponse.self, from: data), let song = upRes.song {
             return song
         }
@@ -432,7 +494,9 @@ final class BackendAPIService {
 
     private func performRequest(_ request: URLRequest) async throws -> (Data, URLResponse) {
         var req = request
-        req.timeoutInterval = 10.0
+        if req.timeoutInterval == 60.0 {
+            req.timeoutInterval = 15.0
+        }
 
         if req.value(forHTTPHeaderField: "Authorization") == nil, let token = authToken {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")

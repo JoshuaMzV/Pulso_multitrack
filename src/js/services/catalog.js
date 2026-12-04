@@ -906,24 +906,24 @@ export async function finalizeUpload() {
     const mbTotal = (fileSize / (1024 * 1024)).toFixed(1);
     const coverFile = document.getElementById('upCover').files[0];
 
-    // Si estamos en web normal (http/https), usar el mismo origen que sirvió la app.
-    // Solo en app nativa (capacitor/file) detectar LAN local o usar cloud.
+    // En "Nube": si ya estamos dentro de stems.tld-list.lat usar el mismo origen;
+    // si estamos en localhost/app nativa, intentar LAN del servidor o Cloudflare (stems.tld-list.lat).
     const origin = window.location.origin || '';
-    const isWebOrigin = /^https?:\/\//i.test(origin);
-    let isLocalLanAvailable = isWebOrigin && !origin.includes('stems.tld-list.lat');
+    const isCloudSelf = origin.includes('stems.tld-list.lat');
+    let isLocalLanAvailable = false;
 
-    if (!isWebOrigin) {
+    if (!isCloudSelf) {
       try {
         const ping = await fetch(endpoints.localUpload + '/catalog.json', { method: 'HEAD', mode: 'cors', cache: 'no-store', signal: AbortSignal.timeout(1500) });
         if (ping.ok) isLocalLanAvailable = true;
       } catch (_) {}
     }
 
-    const baseUrl = isWebOrigin
+    const baseUrl = isCloudSelf
       ? origin
       : (isLocalLanAvailable ? endpoints.localUpload : endpoints.cloud);
 
-    console.log(`Subiendo usando base URL: ${baseUrl} (${isWebOrigin ? 'Mismo origen' : isLocalLanAvailable ? 'LAN Local' : 'Cloudflare CDN'})`);
+    console.log(`Subiendo a la nube usando base URL: ${baseUrl} (${isCloudSelf ? 'Mismo origen cloud' : isLocalLanAvailable ? 'LAN Local' : 'Cloudflare CDN'})`);
 
     // CASO A: Si estamos en LAN local / localhost directa, intentar primero subida directa rápida
     if (isLocalLanAvailable && fileSize < 500 * 1024 * 1024) {

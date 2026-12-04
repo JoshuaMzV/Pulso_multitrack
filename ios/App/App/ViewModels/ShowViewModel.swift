@@ -1075,21 +1075,53 @@ final class ShowViewModel: ObservableObject {
         let rootPath = songDir.standardizedFileURL.path + "/"
         let total = Double(max(jobs.count, 1))
         var failures = 0
+        var completed = 0
+        let maxConcurrent = 4
 
-        for (index, job) in jobs.enumerated() {
-            let local = songDir.appendingPathComponent(job.filename)
-            guard local.standardizedFileURL.path.hasPrefix(rootPath) else { throw APIError.invalidURL }
-            let size = (try? local.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            if size <= 1024 {
-                do {
-                    try await BackendAPIService.shared.downloadStem(from: job.remote, to: local)
-                } catch {
-                    failures += 1
-                    print("[PULSO DESCARGA] Falló \(job.filename): \(error)")
+        await withTaskGroup(of: Bool.self) { group in
+            var nextIdx = 0
+
+            func enqueueNext() {
+                while nextIdx < jobs.count {
+                    let job = jobs[nextIdx]
+                    nextIdx += 1
+                    let local = songDir.appendingPathComponent(job.filename)
+                    guard local.standardizedFileURL.path.hasPrefix(rootPath) else {
+                        failures += 1
+                        completed += 1
+                        continue
+                    }
+                    let size = (try? local.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                    if size > 1024 {
+                        completed += 1
+                        let progress = Double(completed) / total
+                        for k in progressKeys { downloadProgress[k] = progress }
+                        continue
+                    }
+                    group.addTask {
+                        do {
+                            try await BackendAPIService.shared.downloadStem(from: job.remote, to: local)
+                            return true
+                        } catch {
+                            print("[PULSO DESCARGA] Falló \(job.filename): \(error)")
+                            return false
+                        }
+                    }
+                    return
                 }
             }
-            let progress = Double(index + 1) / total
-            for k in progressKeys { downloadProgress[k] = progress }
+
+            for _ in 0..<maxConcurrent {
+                enqueueNext()
+            }
+
+            for await ok in group {
+                if !ok { failures += 1 }
+                completed += 1
+                let progress = Double(completed) / total
+                for k in progressKeys { downloadProgress[k] = progress }
+                enqueueNext()
+            }
         }
 
         if failures == 0 && !jobs.isEmpty {
@@ -1459,10 +1491,10 @@ final class ShowViewModel: ObservableObject {
     }
 
     private func computeRedundancyFingerprint(for song: SongItem) -> String {
+        let normTitle = (song.title.isEmpty ? song.id : song.title).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let bpmRounded = (song.bpm * 100).rounded() / 100
         let bpmNum: Any = bpmRounded.truncatingRemainder(dividingBy: 1) == 0 ? Int(bpmRounded) : bpmRounded
-        let secArray: [[Any]] = song.sections.map { [$0.name, $0.lengthBars] }
-        let manifest: [Any] = [song.id, bpmNum, transposeSemitones, secArray]
+        let manifest: [Any] = [normTitle, bpmNum, transposeSemitones]
         let data = (try? JSONSerialization.data(withJSONObject: manifest, options: [])) ?? Data()
         let digest = SHA256.hash(data: data)
         return digest.map { String(format: "%02x", $0) }.joined()

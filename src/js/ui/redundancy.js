@@ -10,14 +10,10 @@ function getSongId(song) {
 }
 
 async function computeSongFingerprint(song) {
-  const songId = getSongId(song);
+  const normTitle = String(song.title || song.id || '').trim().toLowerCase();
   const bpm = Math.round(Number(state.bpm || song.bpm || 120) * 100) / 100;
   const transpose = Number(state.transposeSemitones || 0);
-  const sections = (song.sections || []).map(({ name, len }) => [
-    String(name || ''),
-    Number(len || 0),
-  ]);
-  const manifest = [songId, bpm, transpose, sections];
+  const manifest = [normTitle, bpm, transpose];
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(manifest)));
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }

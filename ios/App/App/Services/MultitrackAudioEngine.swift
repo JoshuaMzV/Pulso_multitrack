@@ -160,6 +160,9 @@ final class MultitrackAudioEngine: ObservableObject {
     nonisolated static func prewarmSongCache(folderName: String, stems: [StemItem]) async {
         guard let songDir = resolveSongDirectory(folderName: folderName) else { return }
         guard var remaining = try? FileManager.default.contentsOfDirectory(atPath: songDir.path) else { return }
+        if let subItems = try? FileManager.default.contentsOfDirectory(atPath: songDir.appendingPathComponent("stems").path) {
+            remaining.append(contentsOf: subItems.map { "stems/\($0)" })
+        }
         let pcmDir = Self.pcmCacheDirectory(for: songDir)
         try? FileManager.default.createDirectory(at: pcmDir, withIntermediateDirectories: true)
 
@@ -1595,11 +1598,13 @@ private final class MultitrackDeck: @unchecked Sendable {
                 eqScratchR.advanced(by: firstPart).update(from: sR, count: secondPart)
             }
             pulso_eq_process(eq, eqScratchL, eqScratchR, Int32(count))
-            if let dstL = dstL {
+            if let dstL = dstL, let dstR = dstR {
                 vDSP_vsma(eqScratchL, 1, &gainVar, dstL, 1, dstL, 1, vDSP_Length(count))
-            }
-            if let dstR = dstR {
                 vDSP_vsma(eqScratchR, 1, &gainVar, dstR, 1, dstR, 1, vDSP_Length(count))
+            } else if let monoDst = dstL ?? dstR {
+                var monoGain = g * 0.5
+                vDSP_vsma(eqScratchL, 1, &monoGain, monoDst, 1, monoDst, 1, vDSP_Length(count))
+                vDSP_vsma(eqScratchR, 1, &monoGain, monoDst, 1, monoDst, 1, vDSP_Length(count))
             }
             if logPeaks {
                 var p: Float = 0
@@ -1612,16 +1617,20 @@ private final class MultitrackDeck: @unchecked Sendable {
 
         let sL = leftBuffers[i]
         let sR = rightBuffers[i]
-        if let dstL = dstL {
+        if let dstL = dstL, let dstR = dstR {
             vDSP_vsma(sL.advanced(by: startSlot), 1, &gainVar, dstL, 1, dstL, 1, vDSP_Length(firstPart))
-            if secondPart > 0 {
-                vDSP_vsma(sL, 1, &gainVar, dstL.advanced(by: firstPart), 1, dstL.advanced(by: firstPart), 1, vDSP_Length(secondPart))
-            }
-        }
-        if let dstR = dstR {
             vDSP_vsma(sR.advanced(by: startSlot), 1, &gainVar, dstR, 1, dstR, 1, vDSP_Length(firstPart))
             if secondPart > 0 {
+                vDSP_vsma(sL, 1, &gainVar, dstL.advanced(by: firstPart), 1, dstL.advanced(by: firstPart), 1, vDSP_Length(secondPart))
                 vDSP_vsma(sR, 1, &gainVar, dstR.advanced(by: firstPart), 1, dstR.advanced(by: firstPart), 1, vDSP_Length(secondPart))
+            }
+        } else if let monoDst = dstL ?? dstR {
+            var monoGain = g * 0.5
+            vDSP_vsma(sL.advanced(by: startSlot), 1, &monoGain, monoDst, 1, monoDst, 1, vDSP_Length(firstPart))
+            vDSP_vsma(sR.advanced(by: startSlot), 1, &monoGain, monoDst, 1, monoDst, 1, vDSP_Length(firstPart))
+            if secondPart > 0 {
+                vDSP_vsma(sL, 1, &monoGain, monoDst.advanced(by: firstPart), 1, monoDst.advanced(by: firstPart), 1, vDSP_Length(secondPart))
+                vDSP_vsma(sR, 1, &monoGain, monoDst.advanced(by: firstPart), 1, monoDst.advanced(by: firstPart), 1, vDSP_Length(secondPart))
             }
         }
         if logPeaks {
@@ -1683,13 +1692,17 @@ private final class MultitrackDeck: @unchecked Sendable {
             let n = min(Self.pitchSliceFrames, count - done)
             mixPitchedInput(fromFrame: r + readAhead + Int64(done), count: n, logPeaks: logPeaks)
             pulso_stretch_process(stretch, inPtrs, outPtrs, Int32(n))
-            // Sumar la salida de cada grupo al bus estéreo
+            // Sumar la salida de cada grupo al bus estéreo (o mono a L en PAN Split)
             for g in 0..<pitchGroupCount {
                 let gL = outStorage.advanced(by: (2 * g) * Self.pitchSliceFrames)
                 let gR = outStorage.advanced(by: (2 * g + 1) * Self.pitchSliceFrames)
-                vDSP_vadd(gL, 1, outL.advanced(by: done), 1, outL.advanced(by: done), 1, vDSP_Length(n))
                 if let outR = outR {
+                    vDSP_vadd(gL, 1, outL.advanced(by: done), 1, outL.advanced(by: done), 1, vDSP_Length(n))
                     vDSP_vadd(gR, 1, outR.advanced(by: done), 1, outR.advanced(by: done), 1, vDSP_Length(n))
+                } else {
+                    var half: Float = 0.5
+                    vDSP_vsma(gL, 1, &half, outL.advanced(by: done), 1, outL.advanced(by: done), 1, vDSP_Length(n))
+                    vDSP_vsma(gR, 1, &half, outL.advanced(by: done), 1, outL.advanced(by: done), 1, vDSP_Length(n))
                 }
             }
             done += n
