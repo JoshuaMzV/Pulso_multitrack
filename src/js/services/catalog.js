@@ -906,20 +906,26 @@ export async function finalizeUpload() {
     const mbTotal = (fileSize / (1024 * 1024)).toFixed(1);
     const coverFile = document.getElementById('upCover').files[0];
 
-    // Detectar si estamos en la red local con Debian
-    let isLocalLanAvailable = false;
-    try {
-      const ping = await fetch(endpoints.localUpload + '/catalog.json', { method: 'HEAD', mode: 'cors', cache: 'no-store', signal: AbortSignal.timeout(1500) });
-      if (ping.ok) isLocalLanAvailable = true;
-    } catch (_) {}
+    // Si estamos en web normal (http/https), usar el mismo origen que sirvió la app.
+    // Solo en app nativa (capacitor/file) detectar LAN local o usar cloud.
+    const origin = window.location.origin || '';
+    const isWebOrigin = /^https?:\/\//i.test(origin);
+    let isLocalLanAvailable = isWebOrigin && !origin.includes('stems.tld-list.lat');
 
-    const baseUrl = isLocalLanAvailable 
-      ? endpoints.localUpload 
-      : endpoints.cloud;
+    if (!isWebOrigin) {
+      try {
+        const ping = await fetch(endpoints.localUpload + '/catalog.json', { method: 'HEAD', mode: 'cors', cache: 'no-store', signal: AbortSignal.timeout(1500) });
+        if (ping.ok) isLocalLanAvailable = true;
+      } catch (_) {}
+    }
 
-    console.log(`Subiendo a la nube usando base URL: ${baseUrl} (${isLocalLanAvailable ? 'LAN Local' : 'Cloudflare CDN'})`);
+    const baseUrl = isWebOrigin
+      ? origin
+      : (isLocalLanAvailable ? endpoints.localUpload : endpoints.cloud);
 
-    // CASO A: Si estamos en LAN local directa, intentar primero subida directa rápida
+    console.log(`Subiendo usando base URL: ${baseUrl} (${isWebOrigin ? 'Mismo origen' : isLocalLanAvailable ? 'LAN Local' : 'Cloudflare CDN'})`);
+
+    // CASO A: Si estamos en LAN local / localhost directa, intentar primero subida directa rápida
     if (isLocalLanAvailable && fileSize < 500 * 1024 * 1024) {
       if (statusText) statusText.innerText = `Subiendo por red local (${mbTotal} MB)...`;
       if (progBar) progBar.style.width = '50%';
@@ -958,8 +964,8 @@ export async function finalizeUpload() {
       }
     }
 
-    // CASO B: Subida por Fragmentos (Chunks de 30 MB)
-    const CHUNK_SIZE = 30 * 1024 * 1024; // 30 MB por fragmento (seguro bajo el límite de Cloudflare)
+    // CASO B: Subida por Fragmentos (Chunks de 8 MB para pasar limpio por proxies, Cloudflare y Wi-Fi)
+    const CHUNK_SIZE = 8 * 1024 * 1024;
     const totalChunks = Math.ceil(fileSize / CHUNK_SIZE);
     const uploadId = 'up_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8);
 
@@ -1007,8 +1013,10 @@ export async function finalizeUpload() {
               body: chunkFormData
             });
             if (!chunkRes.ok) {
-              const errJson = await chunkRes.json().catch(() => ({}));
-              throw new Error(errJson.error || `HTTP ${chunkRes.status}`);
+              const rawText = await chunkRes.text().catch(() => '');
+              let errMsg = '';
+              try { errMsg = JSON.parse(rawText).error || ''; } catch (_) {}
+              throw new Error(errMsg || `HTTP ${chunkRes.status}${rawText ? ' (' + rawText.slice(0, 80).replace(/\s+/g, ' ') + ')' : ''}`);
             }
             const resData = await chunkRes.json();
             if (chunkIdx === totalChunks - 1) {
@@ -1024,7 +1032,7 @@ export async function finalizeUpload() {
         }
 
         if (!chunkOk) {
-          throw new Error(`Fallo al subir el fragmento ${chunkIdx + 1}: ${chunkErr ? chunkErr.message : 'Error de conexión'}`);
+          throw new Error(`Fallo al subir el fragmento ${chunkIdx + 1} (${baseUrl}): ${chunkErr ? chunkErr.message : 'Error de conexión'}`);
         }
       }
 

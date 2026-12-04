@@ -86,16 +86,17 @@ struct AppHeaderView: View {
 
                 // Right Cluster (.header-right-cluster)
                 HStack(spacing: 8) {
-                    // A/B Quick Toggle
-                    Button(action: {}) {
-                        Text("A/B")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundColor(PulsoTheme.textDim)
-                            .frame(width: 38, height: 32)
-                            .background(PulsoTheme.raise)
+                    // A/B Redundancy Modal
+                    Button(action: { vm.showRedundancyModal = true }) {
+                        Text(vm.isRedundancyLinked ? (vm.redundancyIsAudioActive ? "A/B ON" : "A/B STBY") : "A/B")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundColor(vm.isRedundancyLinked ? (vm.redundancyIsAudioActive ? Color(hex: 0x060709) : PulsoTheme.amber) : PulsoTheme.textDim)
+                            .padding(.horizontal, 8)
+                            .frame(height: 32)
+                            .background(vm.isRedundancyLinked && vm.redundancyIsAudioActive ? PulsoTheme.amber : PulsoTheme.raise)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 6)
-                                    .stroke(PulsoTheme.line2, lineWidth: 1)
+                                    .stroke(vm.isRedundancyLinked ? PulsoTheme.amber : PulsoTheme.line2, lineWidth: 1)
                             )
                             .cornerRadius(6)
                     }

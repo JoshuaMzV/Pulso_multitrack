@@ -232,6 +232,7 @@ final class BackendAPIService {
 
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 
         let (data, response) = try await performRequest(request)
@@ -270,6 +271,7 @@ final class BackendAPIService {
         }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         let (data, response) = try await performRequest(request)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw APIError.serverError("Error al obtener canciones del servidor")
@@ -320,6 +322,7 @@ final class BackendAPIService {
         }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         let (data, response) = try await performRequest(request)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let msg = parseErrorMessage(from: data) ?? "Error al cargar setlists del servidor"
@@ -448,5 +451,70 @@ final class BackendAPIService {
             return error
         }
         return nil
+    }
+
+    // MARK: - Redundancia A/B
+
+    struct RedundancyJumpDTO: Codable {
+        let sessionId: String
+        let type: String
+        let seq: Int
+        let executeAt: Int
+        let songId: String
+        let sectionId: String
+    }
+
+    struct RedundancyResponseDTO: Codable {
+        let code: String
+        let primary: Bool
+        let connected: Bool
+        let now: Int64
+        let start: Int64?
+        let startPos: Double?
+        let playing: Bool?
+        let jump: RedundancyJumpDTO?
+        let ack: Bool?
+        let activeRole: String?
+        let isAudioActive: Bool?
+        let autoFailover: Bool?
+        let epoch: Int?
+        let songId: String?
+        let fingerprint: String?
+    }
+
+    func postRedundancy(
+        action: String,
+        code: String,
+        device: String,
+        fingerprint: String,
+        songId: String,
+        extra: [String: Any] = [:]
+    ) async throws -> RedundancyResponseDTO {
+        let url = baseURL.appendingPathComponent("api/redundancy")
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        var payload: [String: Any] = [
+            "action": action,
+            "code": code,
+            "device": device,
+            "fingerprint": fingerprint,
+            "songId": songId
+        ]
+        for (k, v) in extra {
+            payload[k] = v
+        }
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (data, response) = try await performRequest(req)
+        guard let http = response as? HTTPURLResponse else {
+            throw APIError.invalidResponse
+        }
+        guard http.statusCode == 200 else {
+            let msg = parseErrorMessage(from: data) ?? "Error HTTP \(http.statusCode)"
+            throw APIError.serverError(msg)
+        }
+        return try JSONDecoder().decode(RedundancyResponseDTO.self, from: data)
     }
 }

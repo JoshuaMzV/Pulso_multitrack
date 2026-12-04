@@ -6,7 +6,7 @@ app = Blueprint('web', __name__)
 
 @app.route('/')
 def serve_index():
-    return send_from_directory(WWW_DIR, 'index.html')
+    return send_from_directory(WWW_DIR, 'index.html', max_age=0)
 
 @app.route('/songs/<path:path>')
 def serve_song(path):
@@ -14,4 +14,4 @@ def serve_song(path):
 
 @app.route('/<path:path>')
 def serve_static(path):
-    return send_from_directory(WWW_DIR, path)
+    return send_from_directory(WWW_DIR, path, max_age=0)

@@ -68,6 +68,8 @@ final class MultitrackAudioEngine: ObservableObject {
     private var masterDbValue: Float = 0.0
     private static let panSplitKey = "pulso.panSplit.v1"
     @Published var panSplitEnabled: Bool = UserDefaults.standard.bool(forKey: MultitrackAudioEngine.panSplitKey)
+    /// Control maestro silencioso de redundancia A/B (false en Standby para evitar doble audio).
+    @Published var redundancyAudioActive: Bool = true
 
     /// Ajuste fino manual de sincronía del tono en ms (positivo = melódicos antes). Se guarda en el dispositivo.
     /// Clave v2: el ajuste calibrado con el TimePitch de Apple no vale para Signalsmith.
@@ -197,6 +199,10 @@ final class MultitrackAudioEngine: ObservableObject {
               var dirContents = try? FileManager.default.contentsOfDirectory(atPath: songDir.path) else {
             print("[PULSO AUDIO] Carpeta no encontrada para canción: \(folderName)")
             return nil
+        }
+        let stemsSubdir = songDir.appendingPathComponent("stems")
+        if let subItems = try? FileManager.default.contentsOfDirectory(atPath: stemsSubdir.path) {
+            dirContents.append(contentsOf: subItems.map { "stems/\($0)" })
         }
 
         var resolvedPairs: [(index: Int, stem: StemItem, sourceURL: URL)] = []
@@ -385,6 +391,7 @@ final class MultitrackAudioEngine: ObservableObject {
             }
             engine.attach(node)
             engine.connect(node, to: engine.mainMixerNode, format: format)
+            engine.mainMixerNode.outputVolume = redundancyAudioActive ? 1.0 : 0.0
             outputNode = node
         }
         guard !engine.isRunning else { return true }
@@ -544,6 +551,12 @@ final class MultitrackAudioEngine: ObservableObject {
         deck?.setPanSplit(enabled)
         nextPrepared?.built.deck.setPanSplit(enabled)
         tailDeck?.setPanSplit(enabled)
+    }
+
+    /// Control de salida maestra de redundancia A/B (0 en Standby, 1 en Activo) sin alterar mutes de stems.
+    func setRedundancyAudioActive(_ active: Bool) {
+        redundancyAudioActive = active
+        engine.mainMixerNode.outputVolume = active ? 1.0 : 0.0
     }
 
     /// Ajuste fino de sincronía del tono (ms). Se aplica al instante, incluso con la canción sonando.
@@ -783,6 +796,11 @@ final class MultitrackAudioEngine: ObservableObject {
         }
 
         for candidate in candidateFilenames {
+            let directURL = songDir.appendingPathComponent(candidate)
+            if FileManager.default.fileExists(atPath: directURL.path) {
+                dirContents.removeAll { $0.lowercased() == candidate.lowercased() }
+                return directURL
+            }
             let lowerCand = candidate.lowercased()
             let basename = (lowerCand as NSString).lastPathComponent
             if let matched = dirContents.first(where: { $0.lowercased() == lowerCand }) ??

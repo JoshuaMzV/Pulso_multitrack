@@ -211,9 +211,7 @@ struct CloudCatalogModalView: View {
             .padding(24)
         }
         .onAppear {
-            if vm.cloudCatalog.isEmpty {
-                Task { await vm.loadCloudCatalog() }
-            }
+            Task { await vm.loadCloudCatalog() }
         }
     }
 

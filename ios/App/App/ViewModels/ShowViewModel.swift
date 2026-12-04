@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import CryptoKit
 
 enum PulsoViewMode {
     case show
@@ -409,18 +410,13 @@ final class ShowViewModel: ObservableObject {
                 self.availableSetlists = fetched
                 self.isLoadingSetlists = false
 
-                // Abrir la setlist activa si sigue visible, la última elegida por este usuario o la primera disponible
+                // Solo mantener la setlist si ya fue elegida manualmente en esta sesión; al iniciar queda vacía
                 if let match = fetched.first(where: { $0.id == self.setlist.id }) {
                     let keepId = self.currentSong.id
                     self.setlist = match
                     if let song = match.songs.first(where: { $0.id == keepId }) ?? match.songs.first {
                         self.loadSong(song)
                     }
-                } else if let lastId = self.rememberedSetlistId,
-                          let remembered = fetched.first(where: { $0.id == lastId }) {
-                    self.openSetlist(remembered)
-                } else if let firstSetlist = fetched.first {
-                    self.openSetlist(firstSetlist)
                 } else {
                     self.clearActiveSetlist()
                 }
@@ -1055,7 +1051,7 @@ final class ShowViewModel: ObservableObject {
         }
     }
 
-    /// URL remota de un stem: enlace explícito del servidor o ruta estándar de `songs/extracted`
+    /// URL remota de un stem: enlace explícito del servidor, `songs/<folder>/<filename>` para subidas recientes o `songs/extracted`
     private func remoteStemURL(link: String?, folderName: String, filename: String) throws -> URL {
         guard let base = URL(string: BackendAPIService.shared.baseURL) else { throw APIError.invalidURL }
         if let link = link, !link.isEmpty {
@@ -1064,7 +1060,11 @@ final class ShowViewModel: ObservableObject {
             }
             return resolved.absoluteURL
         }
-        return base.appendingPathComponent("songs/extracted").appendingPathComponent(folderName).appendingPathComponent(filename)
+        let cleanFile = filename.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if cleanFile.hasPrefix("stems/") {
+            return base.appendingPathComponent("songs").appendingPathComponent(folderName).appendingPathComponent(cleanFile)
+        }
+        return base.appendingPathComponent("songs/extracted").appendingPathComponent(folderName).appendingPathComponent(cleanFile)
     }
 
     /// Descarga los stems que falten en disco. Un fallo individual no aborta la canción;
@@ -1129,7 +1129,7 @@ final class ShowViewModel: ObservableObject {
             guard let self = self else { return }
             do {
                 let docDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-                let folderName = cloudSong.extractedFolder ?? cloudSong.title.replacingOccurrences(of: " ", with: "_")
+                let folderName = cloudSong.extractedFolder ?? (!cloudSong.id.isEmpty ? cloudSong.id : cloudSong.title.replacingOccurrences(of: " ", with: "_"))
                 let songDir = docDir.appendingPathComponent("Songs").appendingPathComponent(folderName)
 
                 // Los stems marcados como inexistentes en el servidor no se piden (evita 404 y descargas "incompletas")
@@ -1156,7 +1156,10 @@ final class ShowViewModel: ObservableObject {
                     ))
                 }
 
-                try await self.downloadStemFiles(jobs, into: songDir, progressKeys: progressKeys)
+                let failures = try await self.downloadStemFiles(jobs, into: songDir, progressKeys: progressKeys)
+                if failures > 0 && failures == jobs.count {
+                    self.transportMessage = "No se pudieron descargar las pistas de «\(cloudSong.title)» desde el servidor."
+                }
 
                 // Obtener o inferir secciones correspondientes
                 let songSections: [SectionItem]
@@ -1423,5 +1426,285 @@ final class ShowViewModel: ObservableObject {
     private func stopPositionTimer() {
         timer?.invalidate()
         timer = nil
+    }
+
+    // MARK: - Redundancia A/B
+
+    @Published var showRedundancyModal: Bool = false
+    @Published var redundancyCode: String = ""
+    @Published var redundancyConnected: Bool = false
+    @Published var redundancyIsPrimary: Bool = true
+    @Published var redundancyIsAudioActive: Bool = true
+    @Published var redundancyAutoFailover: Bool = true
+    @Published var redundancyPlaying: Bool = false
+    @Published var redundancyStatus: String = "Sin vincular."
+    @Published var redundancyError: String? = nil
+
+    private var redundancyDeviceId: String = UUID().uuidString
+    private var redundancyActiveCode: String = ""
+    private var redundancyPollTask: Task<Void, Never>?
+    private var redundancyStartWorkItem: DispatchWorkItem?
+    private var redundancyJumpWorkItem: DispatchWorkItem?
+    private var redundancyBestRttMs: Double = .infinity
+    private var redundancyServerOffsetMs: Double = 0
+    private var redundancyEpoch: Int = 0
+    private var redundancyStartMs: Int64? = nil
+    private var redundancyStartLocalMs: Double = 0
+    private var redundancyLastJumpSeq: Int = 0
+    private var redundancyWasPlaying: Bool = false
+    private var redundancyBoundSongId: String = ""
+
+    var isRedundancyLinked: Bool {
+        !redundancyActiveCode.isEmpty
+    }
+
+    private func computeRedundancyFingerprint(for song: SongItem) -> String {
+        let bpmRounded = (song.bpm * 100).rounded() / 100
+        let bpmNum: Any = bpmRounded.truncatingRemainder(dividingBy: 1) == 0 ? Int(bpmRounded) : bpmRounded
+        let secArray: [[Any]] = song.sections.map { [$0.name, $0.lengthBars] }
+        let manifest: [Any] = [song.id, bpmNum, transposeSemitones, secArray]
+        let data = (try? JSONSerialization.data(withJSONObject: manifest, options: [])) ?? Data()
+        let digest = SHA256.hash(data: data)
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func parseRedundancyCode(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let range = trimmed.range(of: "PULSO:AB:", options: .caseInsensitive) {
+            return String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+        return trimmed.lowercased()
+    }
+
+    func createRedundancyRoom() {
+        Task { await pairRedundancy(action: "create", code: "") }
+    }
+
+    func joinRedundancyRoom(rawCode: String) {
+        let parsed = parseRedundancyCode(rawCode)
+        guard !parsed.isEmpty else {
+            redundancyError = "Escribe o escanea un código de sala."
+            return
+        }
+        Task { await pairRedundancy(action: "join", code: parsed) }
+    }
+
+    func leaveRedundancyRoom() {
+        redundancyPollTask?.cancel()
+        redundancyPollTask = nil
+        redundancyStartWorkItem?.cancel()
+        redundancyStartWorkItem = nil
+        redundancyJumpWorkItem?.cancel()
+        redundancyJumpWorkItem = nil
+        redundancyActiveCode = ""
+        redundancyConnected = false
+        redundancyPlaying = false
+        redundancyIsAudioActive = true
+        redundancyStatus = "Sala desvinculada."
+        redundancyError = nil
+        MultitrackAudioEngine.shared.setRedundancyAudioActive(true)
+    }
+
+    private func pairRedundancy(action: String, code: String) async {
+        guard hasActiveSetlist, MultitrackAudioEngine.shared.hasLoadedTracks, !isPlaying else {
+            redundancyError = "Carga una canción y detén el audio antes de vincular."
+            return
+        }
+        redundancyError = nil
+        redundancyDeviceId = UUID().uuidString
+        redundancyBestRttMs = .infinity
+        redundancyEpoch = 0
+        redundancyStartMs = nil
+        redundancyLastJumpSeq = 0
+        redundancyWasPlaying = false
+        redundancyBoundSongId = currentSong.id
+
+        do {
+            let res = try await sendRedundancy(action: action, code: code)
+            redundancyActiveCode = res.code
+            redundancyCode = res.code.uppercased()
+            await handleRedundancyResponse(res)
+            startRedundancyPolling()
+        } catch {
+            redundancyError = error.localizedDescription
+        }
+    }
+
+    private func startRedundancyPolling() {
+        redundancyPollTask?.cancel()
+        let activeCode = redundancyActiveCode
+        redundancyPollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard let self, !Task.isCancelled, self.redundancyActiveCode == activeCode else { break }
+                do {
+                    let res = try await self.sendRedundancy(action: "poll", code: activeCode)
+                    await self.handleRedundancyResponse(res)
+                } catch {
+                    self.redundancyError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func sendRedundancy(action: String, code: String, extra: [String: Any] = [:]) async throws -> BackendAPIService.RedundancyResponseDTO {
+        let sent = ProcessInfo.processInfo.systemUptime * 1000.0
+        let fp = computeRedundancyFingerprint(for: currentSong)
+        let res = try await BackendAPIService.shared.postRedundancy(
+            action: action,
+            code: code,
+            device: redundancyDeviceId,
+            fingerprint: fp,
+            songId: currentSong.id,
+            extra: extra
+        )
+        let received = ProcessInfo.processInfo.systemUptime * 1000.0
+        let rtt = received - sent
+        if rtt < redundancyBestRttMs {
+            redundancyBestRttMs = rtt
+            redundancyServerOffsetMs = Double(res.now) - (sent + received) / 2.0
+        }
+        return res
+    }
+
+    private func handleRedundancyResponse(_ res: BackendAPIService.RedundancyResponseDTO) async {
+        let active = res.isAudioActive ?? res.primary
+        if active && currentSong.id != redundancyBoundSongId && !redundancyBoundSongId.isEmpty {
+            redundancyBoundSongId = currentSong.id
+            _ = try? await sendRedundancy(action: "song", code: res.code)
+            return
+        }
+
+        MultitrackAudioEngine.shared.setRedundancyAudioActive(active)
+        redundancyIsAudioActive = active
+        redundancyIsPrimary = res.primary
+        redundancyConnected = res.connected
+        redundancyPlaying = res.playing ?? false
+        if let auto = res.autoFailover { redundancyAutoFailover = auto }
+
+        let roleText = res.primary ? "Principal" : "Respaldo"
+        let linkText = res.connected ? "vinculado" : "esperando respaldo"
+        redundancyStatus = "\(roleText) · \(linkText)"
+
+        let newEpoch = res.epoch ?? 1
+        if newEpoch != redundancyEpoch {
+            redundancyEpoch = newEpoch
+            redundancyStartMs = nil
+            redundancyLastJumpSeq = 0
+            redundancyStartWorkItem?.cancel()
+            redundancyJumpWorkItem?.cancel()
+        }
+
+        if !redundancyPlaying && isPlaying && redundancyWasPlaying {
+            stop()
+        }
+        redundancyWasPlaying = redundancyPlaying
+
+        if redundancyPlaying, let serverStart = res.start, redundancyStartMs == nil {
+            redundancyStartMs = serverStart
+            let localStartMs = Double(serverStart) - redundancyServerOffsetMs
+            redundancyStartLocalMs = localStartMs
+            let nowMs = ProcessInfo.processInfo.systemUptime * 1000.0
+            let delaySec = max(0.0, (localStartMs - nowMs) / 1000.0)
+            if !isPlaying {
+                redundancyStartWorkItem?.cancel()
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self, self.redundancyActiveCode == res.code, !self.isPlaying else { return }
+                    self.stop()
+                    self.togglePlayPause()
+                }
+                redundancyStartWorkItem = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + delaySec, execute: work)
+            }
+        }
+
+        if let jump = res.jump, jump.seq > redundancyLastJumpSeq {
+            if !active && !(res.ack ?? false) {
+                _ = try? await sendRedundancy(action: "ack", code: res.code, extra: ["seq": jump.seq])
+            }
+            if active || (res.ack ?? false) {
+                if let secIdx = Int(jump.sectionId), currentSong.sections.indices.contains(secIdx) {
+                    redundancyLastJumpSeq = jump.seq
+                    let stepMs = (60.0 / max(1.0, currentSong.bpm) / 4.0) * 1000.0
+                    let targetMs = redundancyStartLocalMs + Double(jump.executeAt) * stepMs
+                    let nowMs = ProcessInfo.processInfo.systemUptime * 1000.0
+                    let delaySec = max(0.0, (targetMs - nowMs) / 1000.0)
+                    redundancyJumpWorkItem?.cancel()
+                    let work = DispatchWorkItem { [weak self] in
+                        guard let self, self.redundancyActiveCode == res.code, self.isPlaying else { return }
+                        self.jumpToSection(index: secIdx)
+                    }
+                    redundancyJumpWorkItem = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delaySec, execute: work)
+                }
+            }
+        }
+    }
+
+    func redundancyStart() {
+        guard isRedundancyLinked else { return }
+        Task {
+            do {
+                let res = try await sendRedundancy(action: "start", code: redundancyActiveCode, extra: ["position16ths": 0.0])
+                await handleRedundancyResponse(res)
+            } catch { redundancyError = error.localizedDescription }
+        }
+    }
+
+    func redundancyStop() {
+        guard isRedundancyLinked else { return }
+        stop()
+        Task {
+            do {
+                let res = try await sendRedundancy(action: "stop", code: redundancyActiveCode)
+                await handleRedundancyResponse(res)
+            } catch { redundancyError = error.localizedDescription }
+        }
+    }
+
+    func redundancyTakeover() {
+        guard isRedundancyLinked else { return }
+        Task {
+            do {
+                let res = try await sendRedundancy(action: "takeover", code: redundancyActiveCode)
+                await handleRedundancyResponse(res)
+            } catch { redundancyError = error.localizedDescription }
+        }
+    }
+
+    func redundancyJump(sectionIndex: Int) {
+        guard isRedundancyLinked, isPlaying else { return }
+        let stepMs = (60.0 / max(1.0, currentSong.bpm) / 4.0) * 1000.0
+        let nowMs = ProcessInfo.processInfo.systemUptime * 1000.0
+        let elapsedMs = max(0.0, nowMs - redundancyStartLocalMs)
+        let executeAt = Int(ceil((elapsedMs + 3000.0) / (stepMs * 16.0)) * 16.0)
+        Task {
+            do {
+                let res = try await sendRedundancy(
+                    action: "jump",
+                    code: redundancyActiveCode,
+                    extra: [
+                        "tickMs": stepMs,
+                        "command": [
+                            "executeAt": executeAt,
+                            "songId": currentSong.id,
+                            "sectionId": String(sectionIndex)
+                        ]
+                    ]
+                )
+                await handleRedundancyResponse(res)
+            } catch { redundancyError = error.localizedDescription }
+        }
+    }
+
+    func setRedundancyAutoFailover(_ enabled: Bool) {
+        redundancyAutoFailover = enabled
+        guard isRedundancyLinked else { return }
+        Task {
+            do {
+                let res = try await sendRedundancy(action: "config", code: redundancyActiveCode, extra: ["autoFailover": enabled])
+                await handleRedundancyResponse(res)
+            } catch { redundancyError = error.localizedDescription }
+        }
     }
 }

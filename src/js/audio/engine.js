@@ -91,13 +91,29 @@ export function initAudio() {
   const masterOutput = state.masterOutput = state.ctx.createGain();
   state.musicOutput = state.ctx.createGain();
   state.cueOutput = state.ctx.createGain();
-  state.cueOutput.connect(state.ctx.destination);
+  if (!state.redundancyOutput) {
+    state.redundancyOutput = state.ctx.createGain();
+    state.redundancyOutput.connect(state.ctx.destination);
+  }
+  const isAudioActive = state.redundancyAudioActive !== false;
+  state.redundancyOutput.gain.setValueAtTime(isAudioActive ? 1 : 0, state.ctx.currentTime);
+  if (state.panSplit === undefined) {
+    state.panSplit = localStorage.getItem('pulso_pan_split') === '1';
+  }
+  state.cuePan = state.ctx.createStereoPanner();
+  state.musicPan = state.ctx.createStereoPanner();
+  state.cuePan.pan.setValueAtTime(state.panSplit ? 1 : 0, state.ctx.currentTime);
+  state.musicPan.pan.setValueAtTime(state.panSplit ? -1 : 0, state.ctx.currentTime);
+  state.cueOutput.connect(state.cuePan);
+  state.cuePan.connect(state.redundancyOutput);
   const split = state.ctx.createChannelSplitter(2);
   state.anaL = state.ctx.createAnalyser(); state.anaR = state.ctx.createAnalyser();
   [state.anaL, state.anaR].forEach(a => a.fftSize = 512);
   state.masterG.connect(state.kill); registerEqRoute('master', state.kill, masterOutput);
   restoreEq('master');
-  masterOutput.connect(state.musicOutput); state.musicOutput.connect(state.ctx.destination);
+  masterOutput.connect(state.musicOutput);
+  state.musicOutput.connect(state.musicPan);
+  state.musicPan.connect(state.redundancyOutput);
   masterOutput.connect(split);
   split.connect(state.anaL, 0); split.connect(state.anaR, 1);
   for (const s of Object.keys(state.STEMS)) {
@@ -120,9 +136,25 @@ export function initAudio() {
   return state.ctx;
 }
 
+export function setRedundancyAudioActive(active) {
+  state.redundancyAudioActive = Boolean(active);
+  if (!state.ctx || !state.redundancyOutput) return;
+  const now = state.ctx.currentTime;
+  state.redundancyOutput.gain.setTargetAtTime(state.redundancyAudioActive ? 1 : 0, now, 0.005);
+}
+
+export function setPanSplit(enabled) {
+  state.panSplit = Boolean(enabled);
+  try { localStorage.setItem('pulso_pan_split', state.panSplit ? '1' : '0'); } catch (_) {}
+  if (!state.ctx) return;
+  const now = state.ctx.currentTime;
+  if (state.cuePan) state.cuePan.pan.setValueAtTime(state.panSplit ? 1 : 0, now);
+  if (state.musicPan) state.musicPan.pan.setValueAtTime(state.panSplit ? -1 : 0, now);
+}
+
 // La cola conserva los filtros, faders y transposición de la canción saliente.
 export function detachMixForTail(at, end) {
-  const { musicOutput, cueOutput, delayNode, delayFB, leadSend } = state;
+  const { musicOutput, cueOutput, musicPan, cuePan, delayNode, delayFB, leadSend } = state;
   if (end > at) {
     musicOutput.gain.setValueAtTime(1, at);
     musicOutput.gain.linearRampToValueAtTime(0, end);
@@ -156,7 +188,7 @@ export function detachMixForTail(at, end) {
       [route.inputMerger, route.stretch, route.outputSplitter, ...route.outputMergers]
         .forEach(node => node.disconnect());
     }
-    [musicOutput, cueOutput, delayNode, delayFB, leadSend, ...splitters]
+    [musicOutput, cueOutput, musicPan, cuePan, delayNode, delayFB, leadSend, ...splitters]
       .forEach(node => node?.disconnect());
   };
 }
