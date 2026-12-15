@@ -957,6 +957,18 @@
     <!-- Formulario para crear una nueva setlist -->
     <div class="smc-create-box">
       <span class="smc-create-label">CREAR NUEVA SETLIST</span>
+      <div style="display:flex; gap:6px; margin-bottom:8px;">
+        <label style="flex:1; display:flex; align-items:center; gap:6px; padding:6px 10px; border-radius:8px; border:1px solid var(--line2); background:var(--bg2); cursor:pointer; font-size:11px; font-weight:700; color:var(--ink2);">
+          <input type="radio" name="newSetlistScope" value="shared" checked style="accent-color:var(--amber);">
+          <i data-lucide="cloud" style="width:13px;height:13px;color:var(--amber);"></i>
+          <span>Compartida (Nube)</span>
+        </label>
+        <label style="flex:1; display:flex; align-items:center; gap:6px; padding:6px 10px; border-radius:8px; border:1px solid var(--line2); background:var(--bg2); cursor:pointer; font-size:11px; font-weight:700; color:var(--ink2);">
+          <input type="radio" name="newSetlistScope" value="personal" style="accent-color:var(--amber);">
+          <i data-lucide="smartphone" style="width:13px;height:13px;color:#43B97C;"></i>
+          <span>Personal (Local)</span>
+        </label>
+      </div>
       <div class="smc-input-row">
         <input type="text" class="smc-input" id="newSetlistInput" placeholder="Nombre de la nueva setlist (ej. Culto de Jóvenes)..." maxlength="32">
         <button type="button" class="btn btn-amber smc-create-btn" id="btnCreateNewSetlist">

@@ -96,25 +96,17 @@ export async function refreshLocalStatus() {
     console.log("Servidor local no disponible para /api/songs, continuando con IndexedDB:", err);
   }
 
-  // 2. Consultar IndexedDB local
+  // 2. Consultar IndexedDB local (fuente principal en iOS / Capacitor / navegador)
   try {
     const idbTitles = await state.CloudStorageCache.getAllStoredTitles();
-    idbTitles.forEach(t => state.LOCAL_DOWNLOADED_TITLES.add(normalizeTitle(t)));
+    idbTitles.forEach(t => {
+      const n1 = normalizeTitle(t);
+      const n2 = normalizeSongKeyClient(t);
+      if (n1) state.LOCAL_DOWNLOADED_TITLES.add(n1);
+      if (n2) state.LOCAL_DOWNLOADED_TITLES.add(n2);
+    });
   } catch (err) {
     console.warn("Error leyendo IndexedDB:", err);
-  }
-
-  // 3. Consultar setlists en memoria que ya tengan folderId
-  if (window.ALL_SETLISTS) {
-    state.ALL_SETLISTS.forEach(sl => {
-      if (sl && sl.songs) {
-        sl.songs.forEach(s => {
-          if (s.folderId && s.title) {
-            state.LOCAL_DOWNLOADED_TITLES.add(normalizeTitle(s.title));
-          }
-        });
-      }
-    });
   }
 }
 
@@ -122,17 +114,23 @@ export async function refreshLocalStatus() {
 
 export function isSongInLocal(song) {
   if (!song) return false;
-  const nTitle = normalizeTitle(song.title);
-  const nId = normalizeTitle(song.id);
-  if (nTitle && state.LOCAL_DOWNLOADED_TITLES.has(nTitle)) return true;
-  if (nId && state.LOCAL_DOWNLOADED_TITLES.has(nId)) return true;
-  
+  const candidates = [
+    normalizeTitle(song.title),
+    normalizeSongKeyClient(song.title),
+    normalizeTitle(song.id),
+    normalizeSongKeyClient(song.id),
+    normalizeTitle(song.folderId),
+    normalizeSongKeyClient(song.folderId)
+  ].filter(Boolean);
+
+  if (candidates.some(c => state.LOCAL_DOWNLOADED_TITLES.has(c))) return true;
+
   if (state.LOCAL_BACKEND_SONGS && state.LOCAL_BACKEND_SONGS.length > 0) {
-    const found = state.LOCAL_BACKEND_SONGS.some(b => 
-      normalizeTitle(b.title) === nTitle || 
-      normalizeTitle(b.id) === nTitle || 
-      normalizeTitle(b.id) === nId
-    );
+    const found = state.LOCAL_BACKEND_SONGS.some(b => {
+      const bTitle = normalizeTitle(b.title);
+      const bId = normalizeTitle(b.id);
+      return candidates.includes(bTitle) || candidates.includes(bId);
+    });
     if (found) return true;
   }
   return false;

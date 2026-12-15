@@ -10,7 +10,7 @@ import { renderTimeline, drawWaveAll, saveSections } from './timeline.js';
 import { loadRealStems } from '../audio/stems.js';
 import { openAuthModal, getAuthToken } from '../services/auth.js';
 import { drawStageStereoMeter } from './meters.js';
-import { openServerUploadWizard, openAddSongChoiceModal } from '../services/catalog.js';
+import { openServerUploadWizard, openAddSongChoiceModal, isSongInLocal, refreshLocalStatus } from '../services/catalog.js';
 
 
 
@@ -611,27 +611,58 @@ export function renderSetlistModalCards() {
   }
 
   const isAdmin = window.CURRENT_USER.role === 'admin';
-  let html = '';
+  const localCards = [];
+  const cloudCards = [];
+
   for (let i = 0; i < state.ALL_SETLISTS.length; i++) {
     const sl = state.ALL_SETLISTS[i];
+    const songs = sl.songs || [];
+    const allSongsLocal = songs.length === 0 || songs.every(s => (typeof isSongInLocal === 'function' ? isSongInLocal(s) : !!s.folderId));
+    const isOfflineReady = !!sl.isLocalOnly || allSongsLocal;
     const isActive = (i === state.currentSetlistIdx);
-    const groupTag = isAdmin
-      ? `<span class="role-badge ${sl.group_id ? 'user' : 'admin'}" style="margin-left:6px; font-size:9px;">${sl.group_name || sl.group_id || 'GLOBAL'}</span>`
-      : (sl.group_name ? `<span class="role-badge user" style="margin-left:6px; font-size:9px;">${sl.group_name}</span>` : '');
-    html += `
+
+    const scopeBadge = sl.isLocalOnly
+      ? `<span class="role-badge" style="margin-left:6px; font-size:9px; background:rgba(67,185,124,0.15); color:#43B97C; border:1px solid rgba(67,185,124,0.35);">PERSONAL · LOCAL</span>`
+      : (isAdmin
+          ? `<span class="role-badge ${sl.group_id ? 'user' : 'admin'}" style="margin-left:6px; font-size:9px;">${sl.group_name || sl.group_id || 'GLOBAL'}</span>`
+          : (sl.group_name ? `<span class="role-badge user" style="margin-left:6px; font-size:9px;">${sl.group_name}</span>` : ''));
+
+    const downloadBtn = !isOfflineReady
+      ? `<button type="button" class="btn btn-amber btn-sm" style="padding:4px 10px; font-size:10px; font-weight:800; display:inline-flex; align-items:center; gap:4px;" onclick="event.stopPropagation(); window.downloadSetlistOffline && window.downloadSetlistOffline(${i}, this)"><i data-lucide="download" style="width:12px;height:12px;"></i><span>DESCARGAR</span></button>`
+      : `<span style="font-size:10px; font-weight:800; color:#43B97C; display:inline-flex; align-items:center; gap:4px;"><i data-lucide="check-circle-2" style="width:12px;height:12px;"></i>OFFLINE</span>`;
+
+    const cardHtml = `
       <div class="setlist-card-item ${isActive ? 'active' : ''}" data-sidx="${i}" title="Activar ${sl.name}">
         <div class="sci-info">
-          <strong class="sci-title" style="display:flex; align-items:center; flex-wrap:wrap; gap:4px;">${sl.name} ${groupTag}</strong>
-          <span class="sci-meta">${sl.description || 'Setlist'} · ${(sl.songs || []).length} canciones</span>
+          <strong class="sci-title" style="display:flex; align-items:center; flex-wrap:wrap; gap:4px;">${sl.name} ${scopeBadge}</strong>
+          <span class="sci-meta">${sl.description || 'Setlist'} · ${songs.length} canciones</span>
         </div>
-        <div class="sci-right">
+        <div class="sci-right" style="display:flex; align-items:center; gap:8px;">
+          ${downloadBtn}
           ${isActive ? '<span class="sci-active-badge">EN VIVO</span>' : ''}
-          <span class="sci-count-badge">${(sl.songs || []).length} TEMAS</span>
+          <span class="sci-count-badge">${songs.length} TEMAS</span>
         </div>
       </div>
     `;
+
+    if (isOfflineReady) localCards.push(cardHtml);
+    else cloudCards.push(cardHtml);
+  }
+
+  let html = '';
+  if (localCards.length > 0) {
+    html += `<div style="font-size:10px; font-weight:800; letter-spacing:0.08em; color:#43B97C; margin:4px 0 6px; display:flex; align-items:center; gap:6px;"><i data-lucide="smartphone" style="width:12px;height:12px;"></i><span>EN ESTE DISPOSITIVO (LOCAL / OFFLINE)</span></div>`;
+    html += localCards.join('');
+  }
+  if (cloudCards.length > 0) {
+    html += `<div style="font-size:10px; font-weight:800; letter-spacing:0.08em; color:var(--amber); margin:12px 0 6px; display:flex; align-items:center; gap:6px;"><i data-lucide="cloud" style="width:12px;height:12px;"></i><span>EN LA NUBE (DISPONIBLES PARA DESCARGAR)</span></div>`;
+    html += cloudCards.join('');
+  }
+  if (!html) {
+    html = `<div style="text-align:center; padding:18px; color:var(--mut); font-size:12px;">No hay setlists aún. Crea una abajo.</div>`;
   }
   container.innerHTML = html;
+  if (window.lucide) lucide.createIcons();
 
   container.querySelectorAll('.setlist-card-item').forEach(card => {
     card.addEventListener('click', () => {
@@ -730,6 +761,49 @@ export function switchSetlist(setlistIdx) {
 
 
 
+export async function downloadSetlistOffline(setlistIdx, btnEl) {
+  const sl = state.ALL_SETLISTS[setlistIdx];
+  if (!sl || !Array.isArray(sl.songs) || sl.songs.length === 0) return;
+
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.innerHTML = '<i data-lucide="loader-2" style="width:12px;height:12px;animation:spin 1s linear infinite;"></i><span>BAJANDO...</span>';
+    if (window.lucide) lucide.createIcons();
+  }
+
+  let downloaded = 0;
+  let failed = 0;
+
+  for (const song of sl.songs) {
+    if (typeof isSongInLocal === 'function' && isSongInLocal(song)) continue;
+    if (!song.downloadUrl) {
+      failed++;
+      continue;
+    }
+    try {
+      const dUrl = song.downloadUrl + (song.downloadUrl.includes('?') ? '&' : '?') + 't=' + Date.now();
+      const res = await fetch(dUrl);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      await state.CloudStorageCache.saveSongZipBlob(song.title, blob);
+      downloaded++;
+    } catch (err) {
+      console.warn(`Error descargando "${song.title}" para offline:`, err);
+      failed++;
+    }
+  }
+
+  if (typeof refreshLocalStatus === 'function') await refreshLocalStatus();
+  renderSetlistModalCards();
+
+  if (failed === 0) {
+    say(`SETLIST "${sl.name}" LISTA PARA OFFLINE (${downloaded} DESCARGADAS)`);
+  } else {
+    say(`DESCARGA PARCIAL: ${downloaded} OK, ${failed} CON ERROR`);
+  }
+}
+window.downloadSetlistOffline = downloadSetlistOffline;
+
 export function createNewSetlist(name) {
   if (!window.CURRENT_USER) {
     closeSetlistModal();
@@ -743,21 +817,28 @@ export function createNewSetlist(name) {
     return;
   }
 
+  const scopeEl = document.querySelector('input[name="newSetlistScope"]:checked');
+  const scope = scopeEl ? scopeEl.value : 'shared';
+  const isPersonal = (scope === 'personal');
+
   const user = window.CURRENT_USER;
-  // Generar nueva setlist iniciando vacía y asociada al grupo del usuario
   const newSetlist = {
     id: 'setlist-' + Date.now(),
     name: cleanName,
-    description: user.group_name ? `Grupo: ${user.group_name}` : 'Creada recientemente',
-    group_id: user.role === 'admin' ? null : user.grupo_id,
-    group_name: user.group_name || null,
+    description: isPersonal
+      ? 'Personal (Solo este dispositivo)'
+      : (user.group_name ? `Grupo: ${user.group_name}` : 'Creada recientemente'),
+    scope,
+    isLocalOnly: isPersonal,
+    group_id: isPersonal ? null : (user.role === 'admin' ? null : user.grupo_id),
+    group_name: isPersonal ? 'Personal' : (user.group_name || null),
     songs: []
   };
 
   state.ALL_SETLISTS.push(newSetlist);
   switchSetlist(state.ALL_SETLISTS.length - 1);
   saveCurrentSetlist();
-  say(`NUEVA SETLIST CREADA: "${cleanName}"`);
+  say(isPersonal ? `SETLIST PERSONAL CREADA: "${cleanName}"` : `SETLIST COMPARTIDA CREADA: "${cleanName}"`);
 }
 
 
@@ -781,16 +862,17 @@ export async function saveCurrentSetlist(e) {
   if (window.lucide) lucide.createIcons();
 
   let saved = false;
-  // 1. Guardar en backend local (/api/setlists)
+  // 1. Guardar en backend solo las setlists compartidas (no las personales)
+  const sharedSetlists = state.ALL_SETLISTS.filter(sl => !sl.isLocalOnly);
   try {
     const res = await fetch('/api/setlists', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${getAuthToken()}` },
-      body: JSON.stringify(state.ALL_SETLISTS)
+      body: JSON.stringify(sharedSetlists)
     });
     if (res.ok) {
       saved = true;
-      console.log("Setlists guardadas en el backend con éxito");
+      console.log("Setlists compartidas guardadas en el backend con éxito");
     }
   } catch (err) {
     console.warn("Backend no disponible, guardando en localStorage:", err);

@@ -31,12 +31,34 @@ export function setAuthToken(token) {
 
 // Iniciar verificación al cargar
 
+const CACHED_USER_KEY = 'pulso_cached_user';
+
+function getCachedUser() {
+  try {
+    const raw = localStorage.getItem(CACHED_USER_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function setCachedUser(user) {
+  try {
+    if (user) {
+      localStorage.setItem(CACHED_USER_KEY, JSON.stringify(user));
+    } else {
+      localStorage.removeItem(CACHED_USER_KEY);
+    }
+  } catch (_) {}
+}
+
 export async function checkAuthStatus() {
   // Limpiar cualquier clave global antigua sin aislamiento de grupo
   try { localStorage.removeItem('pulso_saved_setlists'); } catch (_) {}
 
   const token = getAuthToken();
   if (!token) {
+    setCachedUser(null);
     window.CURRENT_USER = null;
     applyUserUI(null);
     if (typeof loadSongsAndSetlists === 'function') await loadSongsAndSetlists();
@@ -49,12 +71,39 @@ export async function checkAuthStatus() {
       headers: { 'Authorization': `Bearer ${token}` },
       cache: 'no-store'
     });
-    if (!res.ok) throw new Error('Sesión inválida');
+    if (res.status === 401 || res.status === 403) {
+      setAuthToken(null);
+      setCachedUser(null);
+      window.CURRENT_USER = null;
+      applyUserUI(null);
+      if (typeof loadSongsAndSetlists === 'function') await loadSongsAndSetlists();
+      openAuthModal('login');
+      return;
+    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     if (data.authenticated && data.user) {
+      setCachedUser(data.user);
       window.CURRENT_USER = data.user;
       applyUserUI(data.user);
       if (typeof loadSongsAndSetlists === 'function') await loadSongsAndSetlists();
+    } else {
+      setAuthToken(null);
+      setCachedUser(null);
+      window.CURRENT_USER = null;
+      applyUserUI(null);
+      if (typeof loadSongsAndSetlists === 'function') await loadSongsAndSetlists();
+      openAuthModal('login');
+    }
+  } catch (err) {
+    console.warn("No se pudo verificar la sesión (posible modo offline):", err);
+    const cachedUser = getCachedUser();
+    if (cachedUser) {
+      // Mantener token y restaurar usuario cacheado para operar offline
+      window.CURRENT_USER = cachedUser;
+      applyUserUI(cachedUser);
+      if (typeof loadSongsAndSetlists === 'function') await loadSongsAndSetlists();
+      if (typeof say === 'function') say('MODO OFFLINE — SETLISTS LOCALES CARGADAS');
     } else {
       setAuthToken(null);
       window.CURRENT_USER = null;
@@ -62,13 +111,6 @@ export async function checkAuthStatus() {
       if (typeof loadSongsAndSetlists === 'function') await loadSongsAndSetlists();
       openAuthModal('login');
     }
-  } catch (err) {
-    console.warn("No se pudo verificar la sesión:", err);
-    setAuthToken(null);
-    window.CURRENT_USER = null;
-    applyUserUI(null);
-    if (typeof loadSongsAndSetlists === 'function') await loadSongsAndSetlists();
-    openAuthModal('login');
   }
 }
 
@@ -398,6 +440,7 @@ export async function handleAuthLogin(e) {
     if (!res.ok) throw new Error(data.error || 'Credenciales incorrectas');
 
     setAuthToken(data.token);
+    setCachedUser(data.user);
     window.CURRENT_USER = data.user;
     applyUserUI(data.user);
     if (typeof loadSongsAndSetlists === 'function') await loadSongsAndSetlists();
@@ -465,6 +508,7 @@ export async function handleAuthRegister(e) {
     if (!res.ok) throw new Error(data.error || 'Error al canjear el código');
 
     setAuthToken(data.token);
+    setCachedUser(data.user);
     window.CURRENT_USER = data.user;
     applyUserUI(data.user);
     if (typeof loadSongsAndSetlists === 'function') await loadSongsAndSetlists();
@@ -499,6 +543,7 @@ export async function logoutUser() {
     } catch (_) {}
   }
   setAuthToken(null);
+  setCachedUser(null);
   window.CURRENT_USER = null;
   applyUserUI(null);
   if (typeof loadSongsAndSetlists === 'function') await loadSongsAndSetlists();
