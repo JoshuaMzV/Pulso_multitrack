@@ -1155,13 +1155,7 @@ final class ShowViewModel: ObservableObject {
                 let item = pending[nextIdx]
                 nextIdx += 1
                 group.addTask {
-                    do {
-                        try await BackendAPIService.shared.downloadStem(from: item.job.remote, to: item.local)
-                        return true
-                    } catch {
-                        print("[PULSO DESCARGA] Falló \(item.job.filename): \(error)")
-                        return false
-                    }
+                    await Self.downloadStemWithRetry(from: item.job.remote, to: item.local, filename: item.job.filename)
                 }
             }
 
@@ -1174,13 +1168,7 @@ final class ShowViewModel: ObservableObject {
                     let item = pending[nextIdx]
                     nextIdx += 1
                     group.addTask {
-                        do {
-                            try await BackendAPIService.shared.downloadStem(from: item.job.remote, to: item.local)
-                            return true
-                        } catch {
-                            print("[PULSO DESCARGA] Falló \(item.job.filename): \(error)")
-                            return false
-                        }
+                        await Self.downloadStemWithRetry(from: item.job.remote, to: item.local, filename: item.job.filename)
                     }
                 }
             }
@@ -1203,6 +1191,22 @@ final class ShowViewModel: ObservableObject {
         case "guitars": return "#FFBE55"
         default: return "#C3C7CC"
         }
+    }
+
+    private nonisolated static func downloadStemWithRetry(from remote: URL, to local: URL, filename: String, maxAttempts: Int = 3) async -> Bool {
+        for attempt in 1...maxAttempts {
+            do {
+                try await BackendAPIService.shared.downloadStem(from: remote, to: local)
+                return true
+            } catch {
+                print("[PULSO DESCARGA] Intento \(attempt)/\(maxAttempts) falló para \(filename): \(error)")
+                if attempt < maxAttempts {
+                    let delayNs = UInt64(attempt) * 700_000_000
+                    try? await Task.sleep(nanoseconds: delayNs)
+                }
+            }
+        }
+        return false
     }
 
     private func setlistIndex(matching id: String, title: String) -> Int? {
@@ -1253,6 +1257,8 @@ final class ShowViewModel: ObservableObject {
                 let failures = try await self.downloadStemFiles(jobs, into: songDir, progressKeys: progressKeys)
                 if failures > 0 && failures == jobs.count {
                     self.transportMessage = "No se pudieron descargar las pistas de «\(cloudSong.title)» desde el servidor."
+                } else if failures > 0 {
+                    self.transportMessage = "Descarga incompleta: faltaron \(failures) de \(jobs.count) pistas en «\(cloudSong.title)»."
                 }
 
                 // Obtener o inferir secciones correspondientes
