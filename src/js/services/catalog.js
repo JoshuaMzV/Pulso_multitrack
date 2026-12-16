@@ -1452,12 +1452,19 @@ window.CloudStorageCache = state.CloudStorageCache;
 
 window.clearLocalCache = async function() {
   await state.CloudStorageCache.clearAll();
-  const sk = typeof getSetlistStorageKey === 'function' ? getSetlistStorageKey() : null;
-  if (sk) {
-    try { localStorage.removeItem(sk); } catch(_) {}
-  }
-  try { localStorage.removeItem('pulso_saved_setlists'); } catch(_) {}
-  console.log("Caché local de canciones y setlists reiniciada a cero.");
+  try {
+    const keysToRemove = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('pulso_saved_setlists')) {
+        keysToRemove.push(k);
+      }
+    }
+    keysToRemove.forEach(k => localStorage.removeItem(k));
+  } catch (_) {}
+  state.LOCAL_DOWNLOADED_TITLES.clear();
+  state.LOCAL_BACKEND_SONGS = [];
+  console.log("Caché local de canciones y setlists del dispositivo reiniciada a cero (sin tocar la nube).");
   location.reload();
 };
 

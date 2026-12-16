@@ -411,6 +411,10 @@ export function renderEditionSongList() {
     const isActive = (i === state.currentSongIdx);
     const isFirst = (i === 0);
     const isLast = (i === state.SONGS_DATA.length - 1);
+    const isLocal = typeof isSongInLocal === 'function' ? isSongInLocal(s) : false;
+    const localBadge = isLocal
+      ? `<span title="Descargada en el dispositivo" style="display:inline-flex;align-items:center;gap:3px;color:#43B97C;font-weight:700;"><i data-lucide="arrow-down-circle" style="width:12px;height:12px;"></i></span>`
+      : `<span title="Solo en la nube (sin descargar)" style="display:inline-flex;align-items:center;gap:3px;color:var(--dim);opacity:0.65;"><i data-lucide="arrow-down-circle" style="width:12px;height:12px;"></i></span>`;
 
     html += `
       <div class="song-card ${isActive ? 'active' : ''}" data-song="${i}">
@@ -428,6 +432,7 @@ export function renderEditionSongList() {
             </button>
           </div>
           <div class="sc-row-meta">
+            ${localBadge}
             <span>${s.bpm} BPM</span>
             <span>4/4</span>
             <button type="button" class="sc-remove" aria-label="Quitar canción de la setlist" title="Quitar de la setlist">×</button>
