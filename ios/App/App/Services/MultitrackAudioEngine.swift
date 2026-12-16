@@ -132,9 +132,9 @@ final class MultitrackAudioEngine: ObservableObject {
     /// Versión de la caché PCM: subirla obliga a reconvertir cuando cambia la forma de convertir
     /// (v2: conversión sin latencia explícita y stems mono duplicados en estéreo).
     nonisolated static let pcmCacheDirName = ".pulso_pcm_v2"
-    private nonisolated static let legacyPcmCacheDirNames = [".pulso_pcm"]
+    private nonisolated static let legacyPcmCacheDirNames = [".pulso_pcm", ".pulso_pcm_i16"]
 
-    /// Carpeta de caché PCM de una canción; borra las cachés de versiones anteriores para no duplicar espacio
+    /// Carpeta de caché PCM en Library/Caches/StemPCM/<song>/; limpia cachés viejas en Documents/Songs
     nonisolated static func pcmCacheDirectory(for songDir: URL) -> URL {
         for legacy in legacyPcmCacheDirNames {
             let old = songDir.appendingPathComponent(legacy)
@@ -142,7 +142,13 @@ final class MultitrackAudioEngine: ObservableObject {
                 try? FileManager.default.removeItem(at: old)
             }
         }
-        return songDir.appendingPathComponent(pcmCacheDirName)
+        var root = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("StemPCM", isDirectory: true)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var v = URLResourceValues()
+        v.isExcludedFromBackup = true
+        try? root.setResourceValues(v)
+        return root.appendingPathComponent(songDir.lastPathComponent, isDirectory: true)
     }
 
     /// Conversión PCM protegida por el candado del archivo destino
@@ -846,18 +852,15 @@ final class MultitrackAudioEngine: ObservableObject {
 
         guard let inFile = try? AVAudioFile(forReading: sourceURL) else { return [] }
         let inFormat = inFile.processingFormat
-        guard let workFloatFormat = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2),
+        let outCh: AVAudioChannelCount = inFormat.channelCount == 1 ? 1 : 2
+        guard let workFloatFormat = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: outCh),
               let converter = AVAudioConverter(from: inFormat, to: workFloatFormat) else {
             return []
         }
         // Conversión sin latencia: el frame k de salida corresponde al instante k del original
         // (evita que un stem con otra frecuencia de muestreo quede corrido respecto al resto)
         converter.primeMethod = .normal
-        // Stem mono: duplicar en ambos canales en lugar de dejar el derecho en silencio
-        if inFormat.channelCount == 1 {
-            converter.channelMap = [0, 0]
-        }
-        print("[PULSO PCM] Convirtiendo \(sourceURL.lastPathComponent): \(Int(inFile.fileFormat.sampleRate)) Hz, \(inFormat.channelCount) canal(es), \(inFile.length) frames")
+        print("[PULSO PCM] Convirtiendo \(sourceURL.lastPathComponent): \(Int(inFile.fileFormat.sampleRate)) Hz, \(inFormat.channelCount) canal(es) -> \(outCh) ch, \(inFile.length) frames")
 
         let tmpURL = cafURL.appendingPathExtension("tmp")
         try? FileManager.default.removeItem(at: tmpURL)
@@ -865,7 +868,7 @@ final class MultitrackAudioEngine: ObservableObject {
         let outSettings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: sampleRate,
-            AVNumberOfChannelsKey: 2,
+            AVNumberOfChannelsKey: Int(outCh),
             AVLinearPCMBitDepthKey: 16,
             AVLinearPCMIsFloatKey: false,
             AVLinearPCMIsBigEndianKey: false,
@@ -1050,7 +1053,8 @@ private final class MultitrackDeck: @unchecked Sendable {
 
     private let readerQueue = DispatchQueue(label: "pulso.pcm.reader", qos: .userInteractive)
     private var readerTimer: DispatchSourceTimer?
-    private let readBuffer: AVAudioPCMBuffer
+    private let readBufferMono: AVAudioPCMBuffer
+    private let readBufferStereo: AVAudioPCMBuffer
     private let readChunkSize: AVAudioFrameCount = 8192
     private let targetBufferFill: Int64 = 88_200 // 2.0 segundos adelantados
 
@@ -1116,7 +1120,10 @@ private final class MultitrackDeck: @unchecked Sendable {
         self.panSplitFlag.initialize(to: 0)
 
         let fmt = AVAudioFormat(standardFormatWithSampleRate: MultitrackAudioEngine.sampleRate, channels: 2)!
-        self.readBuffer = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: readChunkSize)!
+        let monoFormat = AVAudioFormat(standardFormatWithSampleRate: MultitrackAudioEngine.sampleRate, channels: 1)!
+        let stereoFormat = AVAudioFormat(standardFormatWithSampleRate: MultitrackAudioEngine.sampleRate, channels: 2)!
+        self.readBufferMono = AVAudioPCMBuffer(pcmFormat: monoFormat, frameCapacity: readChunkSize)!
+        self.readBufferStereo = AVAudioPCMBuffer(pcmFormat: stereoFormat, frameCapacity: readChunkSize)!
 
         startReaderLoop()
     }
@@ -1533,8 +1540,13 @@ private final class MultitrackDeck: @unchecked Sendable {
 
             if fileRemaining > 0 {
                 let toRead = AVAudioFrameCount(min(Int64(chunk), fileRemaining))
+                let readBuffer = file.processingFormat.channelCount == 1 ? readBufferMono : readBufferStereo
                 readBuffer.frameLength = 0
-                try? file.read(into: readBuffer, frameCount: toRead)
+                do {
+                    try file.read(into: readBuffer, frameCount: toRead)
+                } catch {
+                    print("[PULSO AUDIO] Error leyendo stem \(i): \(error.localizedDescription)")
+                }
                 let readCount = Int(readBuffer.frameLength)
                 if let ch = readBuffer.floatChannelData, readCount > 0 {
                     let srcL = ch[0]
