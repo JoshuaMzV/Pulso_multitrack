@@ -470,6 +470,32 @@ final class ShowViewModel: ObservableObject {
         refreshDownloadedSongsCache()
     }
 
+    /// Descarga todas las canciones de una setlist para uso offline en el dispositivo
+    func downloadSetlistOffline(_ s: SetlistItem) {
+        let pending = s.songs.filter { !$0.isDownloadedLocally }
+        guard !pending.isEmpty else { return }
+        setlistNotice = "Descargando \(pending.count) canciones de «\(s.name)»..."
+        for song in pending {
+            downloadSongFromSetlist(song)
+        }
+    }
+
+    /// Borra todas las canciones y setlists guardadas localmente en el dispositivo (sin tocar la nube)
+    func clearAllDeviceData() {
+        for song in setlist.songs where song.isDownloadedLocally {
+            deleteSongLocalCache(for: song)
+        }
+        for sl in availableSetlists {
+            for song in sl.songs where song.isDownloadedLocally {
+                deleteSongLocalCache(for: song)
+            }
+        }
+        availableSetlists = []
+        UserDefaults.standard.removeObject(forKey: rememberedSetlistKey)
+        clearActiveSetlist()
+        setlistNotice = "Datos locales borrados del dispositivo (la nube no fue modificada)."
+    }
+
     /// Para agregar canciones hace falta una setlist elegida; si no, avisa y abre el selector
     private func requireActiveSetlist() -> Bool {
         guard !hasActiveSetlist else { return true }

@@ -222,7 +222,7 @@ struct CloudCatalogModalView: View {
             $0.title.lowercased() == song.title.lowercased() || $0.id == song.id
         })
         let isAlreadyInSetlist = matchingInSetlist != nil
-        let isDownloaded = matchingInSetlist?.isDownloadedLocally ?? false
+        let isDownloaded = (matchingInSetlist?.isDownloadedLocally ?? false) || vm.downloadedSongIds.contains(song.id)
         let progress = vm.downloadProgress[song.id]
         let isDownloading = progress != nil && progress! < 1.0
 
@@ -335,20 +335,26 @@ struct CloudCatalogModalView: View {
                         }
                     }
                 } else {
-                    Button(action: {
-                        vm.downloadAndAddSong(song)
-                    }) {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.down.circle.fill")
-                                .font(.system(size: 12))
-                            Text("AGREGAR")
-                                .font(.system(size: 10, weight: .black, design: .monospaced))
+                    HStack(spacing: 8) {
+                        Image(systemName: isDownloaded ? "arrow.down.circle.fill" : "arrow.down.circle")
+                            .font(.system(size: 14))
+                            .foregroundColor(isDownloaded ? Color(hexString: "#26a69a") : PulsoTheme.dim)
+
+                        Button(action: {
+                            vm.downloadAndAddSong(song)
+                        }) {
+                            HStack(spacing: 5) {
+                                Image(systemName: isDownloaded ? "plus.circle.fill" : "arrow.down.circle.fill")
+                                    .font(.system(size: 12))
+                                Text("AGREGAR")
+                                    .font(.system(size: 10, weight: .black, design: .monospaced))
+                            }
+                            .foregroundColor(PulsoTheme.bg)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(PulsoTheme.amber)
+                            .cornerRadius(6)
                         }
-                        .foregroundColor(PulsoTheme.bg)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(PulsoTheme.amber)
-                        .cornerRadius(6)
                     }
                 }
             }

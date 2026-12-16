@@ -36,6 +36,23 @@ struct SetlistSelectorModalView: View {
 
                     Spacer()
 
+                    // Botón borrar todo del dispositivo (no de la nube)
+                    Button(action: {
+                        vm.clearAllDeviceData()
+                    }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "trash")
+                                .font(.system(size: 11, weight: .bold))
+                            Text("BORRAR LOCAL")
+                                .font(.system(size: 9, weight: .heavy, design: .monospaced))
+                        }
+                        .foregroundColor(Color(hexString: "#ef4444"))
+                        .padding(.horizontal, 10)
+                        .frame(height: 32)
+                        .background(Color(hexString: "#ef4444").opacity(0.12))
+                        .cornerRadius(6)
+                    }
+
                     // Botón refrescar
                     Button(action: {
                         vm.loadSetlistsFromBackend()
@@ -94,8 +111,41 @@ struct SetlistSelectorModalView: View {
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 40)
                                 } else {
-                                    ForEach(vm.availableSetlists) { s in
-                                        setlistCard(s)
+                                    let localSetlists = vm.availableSetlists.filter { !$0.isTeam || $0.songs.isEmpty || $0.songs.allSatisfy { $0.isDownloadedLocally } }
+                                    let cloudSetlists = vm.availableSetlists.filter { $0.isTeam && !$0.songs.isEmpty && !$0.songs.allSatisfy { $0.isDownloadedLocally } }
+
+                                    if !localSetlists.isEmpty {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "iphone")
+                                                .font(.system(size: 10, weight: .bold))
+                                                .foregroundColor(PulsoTheme.teal)
+                                            Text("EN ESTE DISPOSITIVO (LOCAL / OFFLINE)")
+                                                .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                                                .foregroundColor(PulsoTheme.teal)
+                                            Spacer()
+                                        }
+                                        .padding(.top, 2)
+
+                                        ForEach(localSetlists) { s in
+                                            setlistCard(s, isOfflineReady: true)
+                                        }
+                                    }
+
+                                    if !cloudSetlists.isEmpty {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "icloud")
+                                                .font(.system(size: 10, weight: .bold))
+                                                .foregroundColor(PulsoTheme.amber)
+                                            Text("EN LA NUBE (PENDIENTES DE DESCARGAR)")
+                                                .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                                                .foregroundColor(PulsoTheme.amber)
+                                            Spacer()
+                                        }
+                                        .padding(.top, localSetlists.isEmpty ? 2 : 10)
+
+                                        ForEach(cloudSetlists) { s in
+                                            setlistCard(s, isOfflineReady: false)
+                                        }
                                     }
                                 }
                             }
@@ -250,7 +300,7 @@ struct SetlistSelectorModalView: View {
 
     // MARK: - Tarjeta de cada Setlist
 
-    private func setlistCard(_ s: SetlistItem) -> some View {
+    private func setlistCard(_ s: SetlistItem, isOfflineReady: Bool = true) -> some View {
         let isSelected = s.id == vm.setlist.id
 
         return Button(action: {
@@ -321,6 +371,25 @@ struct SetlistSelectorModalView: View {
                 }
 
                 Spacer()
+
+                if !isOfflineReady {
+                    Button(action: {
+                        vm.downloadSetlistOffline(s)
+                    }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.system(size: 11))
+                            Text("DESCARGAR")
+                                .font(.system(size: 9, weight: .heavy, design: .monospaced))
+                        }
+                        .foregroundColor(PulsoTheme.bg)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(PulsoTheme.amber)
+                        .cornerRadius(5)
+                    }
+                    .buttonStyle(.plain)
+                }
 
                 Image(systemName: "chevron.right")
                     .font(.system(size: 10, weight: .bold))
