@@ -459,6 +459,7 @@ export function renderEditionSongList() {
   const emtSongCount = document.getElementById('emtSongCount');
   if (emtSongCount) emtSongCount.textContent = state.SONGS_DATA.length;
   bindEditionSongListEvents();
+  if (window.lucide) lucide.createIcons();
 }
 
 
