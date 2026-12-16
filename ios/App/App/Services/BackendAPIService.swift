@@ -300,8 +300,15 @@ final class BackendAPIService {
     }
 
     /// Descarga un stem individual directamente al directorio local de la canción
+    private lazy var stemDownloadSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: config)
+    }()
+
     func downloadStem(from remoteURL: URL, to destinationURL: URL) async throws {
-        let (tempURL, response) = try await URLSession.shared.download(from: remoteURL)
+        let (tempURL, response) = try await stemDownloadSession.download(from: remoteURL)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw APIError.serverError("Error al descargar pista (\(remoteURL.lastPathComponent))")
         }

@@ -1118,6 +1118,10 @@ final class ShowViewModel: ObservableObject {
     @discardableResult
     private func downloadStemFiles(_ jobs: [StemDownloadJob], into songDir: URL, progressKeys: [String]) async throws -> Int {
         try FileManager.default.createDirectory(at: songDir, withIntermediateDirectories: true)
+        var dirValues = URLResourceValues()
+        dirValues.isExcludedFromBackup = true
+        var mutableSongDir = songDir
+        try? mutableSongDir.setResourceValues(dirValues)
         let rootPath = songDir.standardizedFileURL.path + "/"
         let total = Double(max(jobs.count, 1))
         var failures = 0
