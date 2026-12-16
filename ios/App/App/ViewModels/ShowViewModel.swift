@@ -476,7 +476,7 @@ final class ShowViewModel: ObservableObject {
         guard !pending.isEmpty else { return }
         setlistNotice = "Descargando \(pending.count) canciones de «\(s.name)»..."
         for song in pending {
-            if let cloudSong = cloudSongs.first(where: {
+            if let cloudSong = cloudCatalog.first(where: {
                 $0.id == song.id || $0.title.lowercased() == song.title.lowercased()
             }) {
                 downloadAndAddSong(cloudSong)
