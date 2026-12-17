@@ -182,7 +182,7 @@ struct ModernShowView: View {
 
                         let curSec = vm.currentSong.sections.indices.contains(vm.activeSectionIndex) ?
                             vm.currentSong.sections[vm.activeSectionIndex] : nil
-                        Text(curSec?.name ?? "INICIO")
+                        Text(curSec?.name ?? "SONANDO")
                             .font(.system(size: 48, weight: .black))
                             .foregroundColor(PulsoTheme.textLight)
                             .lineLimit(1)

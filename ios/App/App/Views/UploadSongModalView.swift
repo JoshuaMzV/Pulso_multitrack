@@ -314,6 +314,9 @@ struct UploadSongModalView: View {
             )
             .padding(20)
         }
+        .onAppear {
+            saveLocallyOnly = vm.uploadTargetLocal
+        }
         .fileImporter(
             isPresented: $isSelectingZip,
             allowedContentTypes: [UTType.zip],
@@ -893,11 +896,7 @@ struct UploadSongModalView: View {
                         timeSignature: "4/4",
                         durationSeconds: 240.0,
                         stems: localStems,
-                        sections: [
-                            SectionItem(id: 0, name: "INTRO", startBar: 1, lengthBars: 8, colorHex: "#3B82F6"),
-                            SectionItem(id: 1, name: "VERSO", startBar: 9, lengthBars: 8, colorHex: "#10B981"),
-                            SectionItem(id: 2, name: "CORO", startBar: 17, lengthBars: 8, colorHex: "#EF4444")
-                        ]
+                        sections: []
                     )
                     vm.setlist.songs.append(newSong)
                     vm.refreshDownloadedSongsCache()

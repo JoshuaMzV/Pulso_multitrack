@@ -105,6 +105,7 @@ final class ShowViewModel: ObservableObject {
 
     // Cloud Catalog & Downloads
     @Published var cloudCatalog: [CloudSong] = []
+    @Published var uploadTargetLocal: Bool = false
     @Published var isLoadingCatalog: Bool = false
     @Published var isDownloadingSong: Bool = false
     @Published var downloadProgress: [String: Double] = [:]
@@ -1284,11 +1285,7 @@ final class ShowViewModel: ObservableObject {
                 } else if lowerTitle.contains("danzare") || cloudSong.id.contains("danzare") {
                     songSections = MockSongData.danzareSections
                 } else {
-                    songSections = [
-                        SectionItem(id: 0, name: "INTRO", startBar: 1, lengthBars: 8, colorHex: "#3B82F6"),
-                        SectionItem(id: 1, name: "VERSO", startBar: 9, lengthBars: 8, colorHex: "#10B981"),
-                        SectionItem(id: 2, name: "CORO", startBar: 17, lengthBars: 8, colorHex: "#EF4444")
-                    ]
+                    songSections = []
                 }
 
                 let existingIndex = self.setlistIndex(matching: cloudSong.id, title: cloudSong.title)
