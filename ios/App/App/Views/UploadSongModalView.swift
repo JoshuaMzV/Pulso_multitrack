@@ -871,7 +871,7 @@ struct UploadSongModalView: View {
                         throw NSError(domain: "PulsoLocal", code: 1, userInfo: [NSLocalizedDescriptionKey: "No se pudieron extraer pistas de audio del ZIP."])
                     }
                     SongItem.markDownloadComplete(at: songDir)
-                    let localStems: [StemItem] = mappedStems.map { s in
+                    let localStems: [StemItem] = stemsMapping.map { s in
                         StemItem(
                             id: s.label.lowercased().replacingOccurrences(of: " ", with: "_"),
                             label: s.label,
