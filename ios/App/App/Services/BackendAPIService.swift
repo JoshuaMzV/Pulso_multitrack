@@ -307,10 +307,34 @@ final class BackendAPIService {
         return URLSession(configuration: config)
     }()
 
+    enum StemDownloadError: Error {
+        case retryable(statusCode: Int, retryAfter: TimeInterval, message: String)
+        case invalidFileSize(expected: Int64, actual: Int64)
+    }
+
     func downloadStem(from remoteURL: URL, to destinationURL: URL) async throws {
         let (tempURL, response) = try await stemDownloadSession.download(from: remoteURL)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            throw APIError.serverError("Error al descargar pista (\(remoteURL.lastPathComponent))")
+        guard let http = response as? HTTPURLResponse else {
+            throw APIError.serverError("Respuesta inválida (\(remoteURL.lastPathComponent))")
+        }
+        if http.statusCode == 503 || http.statusCode == 429 || (500...599).contains(http.statusCode) {
+            try? FileManager.default.removeItem(at: tempURL)
+            let retryAfter = Double(http.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 5.0
+            throw StemDownloadError.retryable(
+                statusCode: http.statusCode,
+                retryAfter: max(1.0, retryAfter),
+                message: "HTTP \(http.statusCode) en \(remoteURL.lastPathComponent)"
+            )
+        }
+        guard (200...299).contains(http.statusCode) else {
+            try? FileManager.default.removeItem(at: tempURL)
+            throw APIError.serverError("Error HTTP \(http.statusCode) al descargar \(remoteURL.lastPathComponent)")
+        }
+        let actualSize = Int64((try? tempURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        let expectedSize = http.expectedContentLength
+        if expectedSize > 0 && actualSize != expectedSize {
+            try? FileManager.default.removeItem(at: tempURL)
+            throw StemDownloadError.invalidFileSize(expected: expectedSize, actual: actualSize)
         }
         let folder = destinationURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

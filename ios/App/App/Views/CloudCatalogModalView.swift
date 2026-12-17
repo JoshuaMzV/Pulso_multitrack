@@ -163,8 +163,47 @@ struct CloudCatalogModalView: View {
                 } else {
                     ScrollView {
                         VStack(spacing: 10) {
-                            ForEach(filteredSongs) { song in
-                                cloudSongRow(song)
+                            let localSongs = filteredSongs.filter { song in
+                                let match = vm.setlist.songs.first(where: { $0.title.lowercased() == song.title.lowercased() || $0.id == song.id })
+                                return (match?.isDownloadedLocally ?? false) || vm.downloadedSongIds.contains(song.id)
+                            }
+                            let onlineSongs = filteredSongs.filter { song in
+                                let match = vm.setlist.songs.first(where: { $0.title.lowercased() == song.title.lowercased() || $0.id == song.id })
+                                return !((match?.isDownloadedLocally ?? false) || vm.downloadedSongIds.contains(song.id))
+                            }
+
+                            if !localSongs.isEmpty {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "iphone")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundColor(Color(hexString: "#26a69a"))
+                                    Text("EN ESTE DISPOSITIVO (OFFLINE · \(localSongs.count))")
+                                        .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                                        .foregroundColor(Color(hexString: "#26a69a"))
+                                    Spacer()
+                                }
+                                .padding(.top, 4)
+
+                                ForEach(localSongs) { song in
+                                    cloudSongRow(song)
+                                }
+                            }
+
+                            if !onlineSongs.isEmpty {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "icloud")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundColor(PulsoTheme.amber)
+                                    Text("EN LA NUBE (PARA DESCARGAR · \(onlineSongs.count))")
+                                        .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                                        .foregroundColor(PulsoTheme.amber)
+                                    Spacer()
+                                }
+                                .padding(.top, localSongs.isEmpty ? 4 : 10)
+
+                                ForEach(onlineSongs) { song in
+                                    cloudSongRow(song)
+                                }
                             }
                         }
                         .padding(.horizontal, 20)

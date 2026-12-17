@@ -1147,7 +1147,7 @@ final class ShowViewModel: ObservableObject {
             for k in progressKeys { downloadProgress[k] = progress }
         }
 
-        let maxConcurrent = 4
+        let maxConcurrent = 2
         await withTaskGroup(of: Bool.self) { group in
             var nextIdx = 0
             let initial = min(maxConcurrent, pending.count)
@@ -1193,15 +1193,27 @@ final class ShowViewModel: ObservableObject {
         }
     }
 
-    private nonisolated static func downloadStemWithRetry(from remote: URL, to local: URL, filename: String, maxAttempts: Int = 3) async -> Bool {
+    private nonisolated static func downloadStemWithRetry(from remote: URL, to local: URL, filename: String, maxAttempts: Int = 4) async -> Bool {
         for attempt in 1...maxAttempts {
             do {
                 try await BackendAPIService.shared.downloadStem(from: remote, to: local)
                 return true
+            } catch let err as BackendAPIService.StemDownloadError {
+                print("[PULSO DESCARGA] Intento \(attempt)/\(maxAttempts) falló para \(filename): \(err)")
+                if attempt < maxAttempts {
+                    let waitSec: Double
+                    switch err {
+                    case .retryable(_, let retryAfter, _):
+                        waitSec = retryAfter
+                    case .invalidFileSize:
+                        waitSec = Double(attempt) * 1.0
+                    }
+                    try? await Task.sleep(nanoseconds: UInt64(waitSec * 1_000_000_000))
+                }
             } catch {
                 print("[PULSO DESCARGA] Intento \(attempt)/\(maxAttempts) falló para \(filename): \(error)")
                 if attempt < maxAttempts {
-                    let delayNs = UInt64(attempt) * 700_000_000
+                    let delayNs = UInt64(attempt) * 1_000_000_000
                     try? await Task.sleep(nanoseconds: delayNs)
                 }
             }
@@ -1255,10 +1267,13 @@ final class ShowViewModel: ObservableObject {
                 }
 
                 let failures = try await self.downloadStemFiles(jobs, into: songDir, progressKeys: progressKeys)
-                if failures > 0 && failures == jobs.count {
-                    self.transportMessage = "No se pudieron descargar las pistas de «\(cloudSong.title)» desde el servidor."
-                } else if failures > 0 {
-                    self.transportMessage = "Descarga incompleta: faltaron \(failures) de \(jobs.count) pistas en «\(cloudSong.title)»."
+                if failures > 0 {
+                    if failures == jobs.count {
+                        self.transportMessage = "No se pudieron descargar las pistas de «\(cloudSong.title)» desde el servidor."
+                    } else {
+                        self.transportMessage = "Descarga incompleta (\(jobs.count - failures) de \(jobs.count)) en «\(cloudSong.title)». Reintenta para bajar lo que falta."
+                    }
+                    return
                 }
 
                 // Obtener o inferir secciones correspondientes
