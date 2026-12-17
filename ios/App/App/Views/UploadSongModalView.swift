@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import Compression
 
 /// Modelo temporal para mapear cada pista durante el asistente de subida
 struct StemMappingEntry: Identifiable, Codable {
@@ -74,6 +75,58 @@ struct NativeZipInspector {
         return names
     }
 
+    static func extractAudioFiles(from data: Data, to destDir: URL) -> Int {
+        var extractedCount = 0
+        try? FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
+        var dirValues = URLResourceValues()
+        dirValues.isExcludedFromBackup = true
+        var mutableDir = destDir
+        try? mutableDir.setResourceValues(dirValues)
+
+        data.withUnsafeBytes { rawPtr in
+            guard let bytes = rawPtr.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            let total = data.count
+            var i = 0
+            while i < total - 30 {
+                if bytes[i] == 0x50 && bytes[i+1] == 0x4B && bytes[i+2] == 0x03 && bytes[i+3] == 0x04 {
+                    let method = UInt16(bytes[i+8]) | (UInt16(bytes[i+9]) << 8)
+                    let compSize = Int(UInt32(bytes[i+18]) | (UInt32(bytes[i+19]) << 8) | (UInt32(bytes[i+20]) << 16) | (UInt32(bytes[i+21]) << 24))
+                    let uncompSize = Int(UInt32(bytes[i+22]) | (UInt32(bytes[i+23]) << 8) | (UInt32(bytes[i+24]) << 16) | (UInt32(bytes[i+25]) << 24))
+                    let nameLen = Int(bytes[i+26]) | (Int(bytes[i+27]) << 8)
+                    let extraLen = Int(bytes[i+28]) | (Int(bytes[i+29]) << 8)
+                    let dataStart = i + 30 + nameLen + extraLen
+                    if nameLen > 0 && i + 30 + nameLen <= total,
+                       let name = String(bytes: UnsafeBufferPointer(start: bytes + i + 30, count: nameLen), encoding: .utf8) {
+                        let cleanName = (name as NSString).lastPathComponent
+                        let lower = cleanName.lowercased()
+                        let isAudio = [".wav", ".mp3", ".flac", ".m4a", ".aac"].contains(where: { lower.hasSuffix($0) })
+                        if isAudio && !cleanName.hasPrefix("._") && !name.contains("__MACOSX") && dataStart + compSize <= total && compSize > 0 {
+                            let outURL = destDir.appendingPathComponent(cleanName)
+                            if method == 0 {
+                                let outData = Data(bytes: bytes + dataStart, count: compSize)
+                                try? outData.write(to: outURL)
+                                extractedCount += 1
+                            } else if method == 8 && uncompSize > 0 {
+                                let dstBuf = UnsafeMutablePointer<UInt8>.allocate(capacity: uncompSize)
+                                defer { dstBuf.deallocate() }
+                                let decodedSize = compression_decode_buffer(dstBuf, uncompSize, bytes + dataStart, compSize, nil, COMPRESSION_ZLIB)
+                                if decodedSize > 0 {
+                                    let outData = Data(bytes: dstBuf, count: decodedSize)
+                                    try? outData.write(to: outURL)
+                                    extractedCount += 1
+                                }
+                            }
+                        }
+                    }
+                    i = max(i + 4, dataStart + max(0, compSize))
+                    continue
+                }
+                i += 1
+            }
+        }
+        return extractedCount
+    }
+
     static func autoClassify(filename: String) -> (category: String, label: String, bus: Int) {
         let nameLower = filename.lowercased()
         let cleanBase = (filename as NSString).deletingPathExtension
@@ -135,6 +188,7 @@ struct UploadSongModalView: View {
     @State private var statusMessage: String = ""
     @State private var errorMessage: String? = nil
     @State private var uploadSuccessful: Bool = false
+    @State private var saveLocallyOnly: Bool = false
 
     let availableKeys = ["C", "C#", "Db", "D", "Eb", "E", "F", "F#", "Gb", "G", "Ab", "A", "Bb", "B",
                          "Cm", "C#m", "Dm", "Ebm", "Em", "Fm", "F#m", "Gm", "Abm", "Am", "Bbm", "Bm"]
@@ -806,24 +860,72 @@ struct UploadSongModalView: View {
                     mappingJsonString = str
                 }
 
-                uploadProgress = 0.4
-                statusMessage = "Enviando archivo .ZIP (\(String(format: "%.1f", zipFileSizeMB)) MB)..."
+                if saveLocallyOnly {
+                    uploadProgress = 0.4
+                    statusMessage = "Extrayendo pistas en este dispositivo..."
+                    let localId = "local_\(Int(Date().timeIntervalSince1970))"
+                    let docDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                    let songDir = docDir.appendingPathComponent("Songs").appendingPathComponent(localId)
+                    let extracted = NativeZipInspector.extractAudioFiles(from: zData, to: songDir)
+                    guard extracted > 0 else {
+                        throw NSError(domain: "PulsoLocal", code: 1, userInfo: [NSLocalizedDescriptionKey: "No se pudieron extraer pistas de audio del ZIP."])
+                    }
+                    SongItem.markDownloadComplete(at: songDir)
+                    let localStems: [StemItem] = mappedStems.map { s in
+                        StemItem(
+                            id: s.label.lowercased().replacingOccurrences(of: " ", with: "_"),
+                            label: s.label,
+                            category: s.category,
+                            colorHex: "#F0A028",
+                            bus: s.bus,
+                            gainDb: 0.0,
+                            filename: (s.originalFilename as NSString).lastPathComponent,
+                            original: s.originalFilename,
+                            url: nil
+                        )
+                    }
+                    let newSong = SongItem(
+                        id: localId,
+                        title: title,
+                        artist: artist.isEmpty ? "Local (iPad)" : artist,
+                        bpm: Double(bpm) ?? 120.0,
+                        key: key,
+                        timeSignature: "4/4",
+                        durationSeconds: 240.0,
+                        stems: localStems,
+                        sections: [
+                            SectionItem(id: 0, name: "INTRO", startBar: 1, lengthBars: 8, colorHex: "#3B82F6"),
+                            SectionItem(id: 1, name: "VERSO", startBar: 9, lengthBars: 8, colorHex: "#10B981"),
+                            SectionItem(id: 2, name: "CORO", startBar: 17, lengthBars: 8, colorHex: "#EF4444")
+                        ]
+                    )
+                    vm.setlist.songs.append(newSong)
+                    vm.refreshDownloadedSongsCache()
+                    vm.loadSong(newSong)
+                    uploadProgress = 1.0
+                    statusMessage = "¡Canción guardada localmente (\(extracted) pistas)!"
+                    uploadSuccessful = true
+                    isUploading = false
+                } else {
+                    uploadProgress = 0.4
+                    statusMessage = "Enviando archivo .ZIP (\(String(format: "%.1f", zipFileSizeMB)) MB)..."
 
-                _ = try await BackendAPIService.shared.uploadSong(
-                    title: title,
-                    artist: artist.isEmpty ? "Desconocido" : artist,
-                    bpm: bpm,
-                    key: key,
-                    zipData: zData,
-                    zipFilename: zipFileName.isEmpty ? "multitrack.zip" : zipFileName,
-                    coverData: selectedCoverData,
-                    stemsMappingJson: mappingJsonString
-                )
+                    _ = try await BackendAPIService.shared.uploadSong(
+                        title: title,
+                        artist: artist.isEmpty ? "Desconocido" : artist,
+                        bpm: bpm,
+                        key: key,
+                        zipData: zData,
+                        zipFilename: zipFileName.isEmpty ? "multitrack.zip" : zipFileName,
+                        coverData: selectedCoverData,
+                        stemsMappingJson: mappingJsonString
+                    )
 
-                uploadProgress = 1.0
-                statusMessage = "¡Procesamiento completado en el servidor!"
-                uploadSuccessful = true
-                isUploading = false
+                    uploadProgress = 1.0
+                    statusMessage = "¡Procesamiento completado en el servidor!"
+                    uploadSuccessful = true
+                    isUploading = false
+                }
             } catch {
                 isUploading = false
                 errorMessage = "Fallo en la subida: \(error.localizedDescription)"
