@@ -1,29 +1,35 @@
 import SwiftUI
 
-/// Exact replica of `.show-layout-modern` from PULSO Web
+/// Native iOS Show layout, adapted from the shared PULSO design language.
 struct ModernShowView: View {
     @ObservedObject var vm: ShowViewModel
     @State private var showingPadDialog = false
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        GeometryReader { geometry in
+            if geometry.size.width > geometry.size.height && geometry.size.width >= 760 {
+                landscapeShow(size: geometry.size)
+            } else {
+                portraitShow
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(PulsoTheme.bg.ignoresSafeArea())
+        .sheet(isPresented: $showingPadDialog) {
+            padDialog
+        }
+    }
+
+    private var portraitShow: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 18) {
-                // 1. TOP NAV (.mo-top-nav)
                 topNavSection
-
-                // 2. MAIN HERO CARD (.mo-hero-card)
                 heroCardSection
-
-                // 3. ARRANGER CAROUSEL (.mo-arranger-carousel)
                 arrangerCarouselSection
-
-                // 4. NEXT SONG CARD (.mo-next-card)
                 if let next = vm.nextSong {
                     nextSongCard(next)
                 }
-
-                // 5. BOTTOM BAR (.mo-bottom-bar)
                 bottomBarSection
             }
             .padding(.horizontal, 24)
@@ -31,10 +37,343 @@ struct ModernShowView: View {
             .frame(maxWidth: 960)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(PulsoTheme.bg.ignoresSafeArea())
-        .sheet(isPresented: $showingPadDialog) {
-            padDialog
+    }
+
+    private func landscapeShow(size: CGSize) -> some View {
+        let sideWidth = min(max(size.width * 0.30, 230), 330)
+        return HStack(spacing: 14) {
+            VStack(spacing: 12) {
+                landscapeHero
+                    .frame(maxHeight: .infinity)
+                landscapeSections
+                landscapeControls
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            landscapeSetlist
+                .frame(width: sideWidth)
+                .frame(maxHeight: .infinity)
         }
+        .padding(.horizontal, size.width < 1000 ? 14 : 22)
+        .padding(.vertical, 12)
+    }
+
+    private var landscapeHero: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Circle().fill(PulsoTheme.amber).frame(width: 6, height: 6)
+                        Text("EN VIVO · \(String(format: "%02d", vm.setlist.songs.isEmpty ? 0 : vm.setlist.currentIndex + 1)) / \(String(format: "%02d", vm.setlist.songs.count))")
+                            .font(.system(size: 10, weight: .bold))
+                            .tracking(0.5)
+                            .foregroundColor(PulsoTheme.amber)
+                    }
+                    Text(vm.currentSong.title)
+                        .font(.system(size: 24, weight: .bold))
+                        .foregroundColor(PulsoTheme.textLight)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.78)
+                    Text(vm.currentSong.artist)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(PulsoTheme.textDim)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                Button(action: { vm.showingTransposeDialog = true }) {
+                    VStack(spacing: 2) {
+                        Text(vm.displayKey)
+                            .font(.system(size: 17, weight: .bold, design: .monospaced))
+                        if vm.isTransposed {
+                            Text("\(vm.transposeSemitones > 0 ? "+" : "")\(vm.transposeSemitones)")
+                                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        }
+                    }
+                    .foregroundColor(PulsoTheme.amber)
+                    .frame(minWidth: 54, minHeight: 48)
+                    .background(PulsoTheme.raise)
+                    .clipShape(RoundedRectangle(cornerRadius: 11))
+                }
+                .accessibilityLabel("Tonalidad \(vm.displayKey), cambiar tono")
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(alignment: .bottom, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("SECCIÓN ACTUAL")
+                        .font(.system(size: 9, weight: .bold))
+                        .tracking(0.6)
+                        .foregroundColor(PulsoTheme.textDim)
+                    Text(currentSectionName)
+                        .font(.system(size: 32, weight: .bold))
+                        .foregroundColor(PulsoTheme.textLight)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    Text("\(vm.currentSong.timeSignature) · \(Int(vm.currentSong.bpm)) BPM")
+                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .foregroundColor(PulsoTheme.textDim)
+                }
+                Spacer(minLength: 0)
+                VStack(alignment: .trailing, spacing: 3) {
+                    Text(String(format: "%02d", barsRemaining))
+                        .font(.system(size: 40, weight: .bold, design: .monospaced))
+                        .foregroundColor(PulsoTheme.amber)
+                    Text("COMPASES")
+                        .font(.system(size: 9, weight: .bold))
+                        .tracking(0.6)
+                        .foregroundColor(PulsoTheme.textDim)
+                }
+                .fixedSize()
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("SIGUE")
+                        .font(.system(size: 9, weight: .bold))
+                        .tracking(0.6)
+                        .foregroundColor(PulsoTheme.textDim)
+                    Text(nextSectionName)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(PulsoTheme.textLight)
+                        .lineLimit(1)
+                    Text("→")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundColor(PulsoTheme.amber)
+                }
+                .frame(minWidth: 64, alignment: .leading)
+            }
+
+            Spacer(minLength: 8)
+
+            TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !vm.isPlaying)) { _ in
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(PulsoTheme.trackFaint)
+                        Capsule()
+                            .fill(PulsoTheme.amber)
+                            .frame(width: max(0, min(geo.size.width, geo.size.width * playbackProgress)))
+                    }
+                }
+            }
+            .frame(height: 4)
+        }
+        .padding(18)
+        .background(
+            LinearGradient(
+                colors: [PulsoTheme.panel, PulsoTheme.cardBg, Color(hex: 0x13211E)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18)
+                .stroke(PulsoTheme.border, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 18))
+    }
+
+    private var landscapeSections: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(vm.currentSong.sections) { section in
+                    let active = vm.activeSectionIndex == section.id
+                    Button(action: { vm.jumpToSection(index: section.id) }) {
+                        HStack(spacing: 8) {
+                            Capsule()
+                                .fill(active ? PulsoTheme.amber : section.color)
+                                .frame(width: 4, height: 22)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(section.name)
+                                    .font(.system(size: 12, weight: .bold))
+                                    .lineLimit(1)
+                                Text("C.\(section.startBar)")
+                                    .font(.system(size: 9, weight: .medium, design: .monospaced))
+                                    .foregroundColor(active ? PulsoTheme.onAmber.opacity(0.75) : PulsoTheme.textDim)
+                            }
+                            .foregroundColor(active ? PulsoTheme.onAmber : PulsoTheme.textLight)
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(minWidth: 90, minHeight: 48)
+                        .background(active ? PulsoTheme.amber : PulsoTheme.panel)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .frame(height: 50)
+    }
+
+    private var landscapeControls: some View {
+        HStack(spacing: 8) {
+            Button(action: { showingPadDialog = true }) {
+                Label("PAD · \(vm.padKey)", systemImage: "waveform")
+                    .font(.system(size: 11, weight: .bold))
+                    .lineLimit(1)
+                    .foregroundColor(vm.padActive ? PulsoTheme.onAmber : PulsoTheme.textLight)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .background(vm.padActive ? PulsoTheme.amber : PulsoTheme.panel)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+            .buttonStyle(.plain)
+
+            Button(action: { vm.mode = .edition }) {
+                Label("MEZCLA", systemImage: "slider.horizontal.3")
+                    .font(.system(size: 11, weight: .bold))
+                    .lineLimit(1)
+                    .foregroundColor(PulsoTheme.textLight)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .background(PulsoTheme.panel)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+            .buttonStyle(.plain)
+
+            Button(action: { vm.toggleLoop() }) {
+                Label("LOOP", systemImage: vm.loopSection ? "repeat.1" : "repeat")
+                    .font(.system(size: 11, weight: .bold))
+                    .lineLimit(1)
+                    .foregroundColor(vm.loopSection ? PulsoTheme.onAmber : PulsoTheme.textLight)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .background(vm.loopSection ? PulsoTheme.amber : PulsoTheme.panel)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+            .buttonStyle(.plain)
+
+            VStack(spacing: 1) {
+                Text("MASTER")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundColor(PulsoTheme.textDim)
+                Slider(value: $vm.masterDb, in: -60...10)
+                    .tint(PulsoTheme.amber)
+                Text(String(format: "%.1f dB", vm.masterDb))
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .foregroundColor(PulsoTheme.textLight)
+            }
+            .frame(maxWidth: 120)
+            .padding(.horizontal, 8)
+            .frame(height: 46)
+            .background(PulsoTheme.panel)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    private var landscapeSetlist: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button(action: { vm.showingSetlistSelectorModal = true }) {
+                HStack(spacing: 6) {
+                    Text(vm.setlist.name.uppercased())
+                        .font(.system(size: 11, weight: .bold))
+                        .tracking(0.4)
+                        .lineLimit(1)
+                    Spacer(minLength: 2)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                }
+                .foregroundColor(PulsoTheme.textDim)
+                .padding(.horizontal, 12)
+                .frame(height: 42)
+                .background(PulsoTheme.panel)
+                .clipShape(RoundedRectangle(cornerRadius: 11))
+            }
+            .buttonStyle(.plain)
+
+            ScrollView(.vertical, showsIndicators: false) {
+                LazyVStack(spacing: 5) {
+                    if vm.setlist.songs.isEmpty {
+                        Text("Elige una setlist para ver sus canciones.")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(PulsoTheme.textDim)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity, minHeight: 72)
+                    } else {
+                        ForEach(Array(vm.setlist.songs.enumerated()), id: \.element.id) { index, song in
+                            let active = song.id == vm.currentSong.id
+                            Button(action: { vm.loadSong(song) }) {
+                                HStack(spacing: 9) {
+                                    Text("\(index + 1)")
+                                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                        .foregroundColor(PulsoTheme.textDim)
+                                        .frame(width: 16, alignment: .leading)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(song.title)
+                                            .font(.system(size: 12, weight: active ? .bold : .medium))
+                                            .foregroundColor(PulsoTheme.textLight)
+                                            .lineLimit(1)
+                                        Text("\(song.key) · \(Int(song.bpm)) BPM")
+                                            .font(.system(size: 9, weight: .medium, design: .monospaced))
+                                            .foregroundColor(PulsoTheme.textDim)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 0)
+                                    if active {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundColor(PulsoTheme.amber)
+                                    } else if vm.isSongDownloaded(song) {
+                                        Image(systemName: "checkmark.circle")
+                                            .font(.system(size: 10))
+                                            .foregroundColor(PulsoTheme.green)
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 44)
+                                .background(active ? PulsoTheme.amberDim : Color.clear)
+                                .clipShape(RoundedRectangle(cornerRadius: 9))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding(.horizontal, 4)
+            }
+
+            if let next = vm.nextSong {
+                Button(action: { vm.nextSongAction() }) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("SIGUIENTE · \(next.transposeKey ?? next.key) / \(Int(next.bpm)) BPM")
+                            .font(.system(size: 8, weight: .bold, design: .monospaced))
+                            .foregroundColor(PulsoTheme.amber)
+                            .lineLimit(1)
+                        Text(next.title)
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundColor(PulsoTheme.textLight)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(PulsoTheme.panel)
+                    .clipShape(RoundedRectangle(cornerRadius: 11))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(10)
+        .background(PulsoTheme.bg)
+        .overlay(
+            RoundedRectangle(cornerRadius: 16)
+                .stroke(PulsoTheme.line, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var currentSectionName: String {
+        guard vm.currentSong.sections.indices.contains(vm.activeSectionIndex) else { return "SONANDO" }
+        return vm.currentSong.sections[vm.activeSectionIndex].name
+    }
+
+    private var barsRemaining: Int {
+        guard vm.currentSong.sections.indices.contains(vm.activeSectionIndex) else { return 0 }
+        let section = vm.currentSong.sections[vm.activeSectionIndex]
+        return max(0, section.startBar + section.lengthBars - vm.currentBar)
+    }
+
+    private var nextSectionName: String {
+        let nextIndex = vm.activeSectionIndex + 1
+        guard vm.currentSong.sections.indices.contains(nextIndex) else { return "FIN" }
+        return vm.currentSong.sections[nextIndex].name
+    }
+
+    private var playbackProgress: CGFloat {
+        guard vm.currentSong.durationSeconds > 0 else { return 0 }
+        return CGFloat(max(0, min(1, vm.currentSeconds / vm.currentSong.durationSeconds)))
     }
 
     // MARK: - 1. Top Nav (.mo-top-nav)
