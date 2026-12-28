@@ -71,10 +71,10 @@ struct ModernShowView: View {
                             .foregroundColor(PulsoTheme.amber)
                     }
                     Text(vm.currentSong.title)
-                        .font(.system(size: 24, weight: .bold))
+                        .font(.system(size: 28, weight: .bold))
                         .foregroundColor(PulsoTheme.textLight)
                         .lineLimit(2)
-                        .minimumScaleFactor(0.78)
+                        .minimumScaleFactor(0.72)
                     Text(vm.currentSong.artist)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundColor(PulsoTheme.textDim)
@@ -131,37 +131,43 @@ struct ModernShowView: View {
                         .foregroundColor(PulsoTheme.textDim)
                 }
                 Spacer(minLength: 4)
-                HStack(spacing: 14) {
-                    Text(String(format: "%02d", barsRemaining))
-                        .font(.system(size: 40, weight: .bold, design: .monospaced))
-                        .foregroundColor(PulsoTheme.amber)
-                        .frame(minWidth: 62, alignment: .trailing)
+                TimelineView(.animation(minimumInterval: 0.25, paused: !vm.isPlaying)) { _ in
+                    HStack(spacing: 14) {
+                        Text(String(format: "%02d", barsRemaining))
+                            .font(.system(size: 40, weight: .bold, design: .monospaced))
+                            .foregroundColor(PulsoTheme.amber)
+                            .frame(minWidth: 62, alignment: .trailing)
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("COMPASES")
-                            .font(.system(size: 9, weight: .bold))
-                            .tracking(0.6)
-                            .foregroundColor(PulsoTheme.textDim)
-                        HStack(spacing: 6) {
-                            Text("para \(nextSectionName)")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundColor(PulsoTheme.textLight)
-                                .lineLimit(1)
-                            Image(systemName: "arrow.right")
-                                .font(.system(size: 12, weight: .bold))
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("COMPASES")
+                                .font(.system(size: 9, weight: .bold))
+                                .tracking(0.6)
+                                .foregroundColor(PulsoTheme.textDim)
+                            HStack(spacing: 6) {
+                                Text("para \(nextSectionName)")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundColor(PulsoTheme.textLight)
+                                    .lineLimit(1)
+                                Image(systemName: "arrow.right")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(PulsoTheme.amber)
+                            }
+                            Text(vm.formattedSectionRemaining(at: vm.currentSeconds))
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
                                 .foregroundColor(PulsoTheme.amber)
+                                .accessibilityLabel("Tiempo restante de sección")
                         }
+                        .frame(minWidth: 92, alignment: .leading)
                     }
-                    .frame(minWidth: 92, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 74)
+                    .background(PulsoTheme.raise.opacity(0.8))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14)
+                            .stroke(PulsoTheme.line2.opacity(0.7), lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
                 }
-                .padding(.horizontal, 14)
-                .frame(minHeight: 74)
-                .background(PulsoTheme.raise.opacity(0.8))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14)
-                        .stroke(PulsoTheme.line2.opacity(0.7), lineWidth: 1)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 14))
             }
 
             Spacer(minLength: 8)
@@ -179,13 +185,7 @@ struct ModernShowView: View {
             .frame(height: 4)
         }
         .padding(18)
-        .background(
-            LinearGradient(
-                colors: [PulsoTheme.panel, PulsoTheme.cardBg, Color(hex: 0x13211E)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        )
+        .background(landscapeHeroBackground)
         .overlay(
             RoundedRectangle(cornerRadius: 18)
                 .stroke(PulsoTheme.border, lineWidth: 1)
@@ -195,34 +195,110 @@ struct ModernShowView: View {
 
     private var landscapeSections: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(vm.currentSong.sections) { section in
-                    let active = vm.activeSectionIndex == section.id
-                    Button(action: { vm.jumpToSection(index: section.id) }) {
-                        HStack(spacing: 8) {
-                            Capsule()
-                                .fill(active ? PulsoTheme.amber : section.color)
-                                .frame(width: 4, height: 22)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(section.name)
-                                    .font(.system(size: 15, weight: .bold))
+            TimelineView(.animation(minimumInterval: 0.2, paused: !vm.isPlaying)) { _ in
+                let liveIndex = vm.sectionIndex(at: vm.currentSeconds)
+                    ?? (vm.isPlaying ? -1 : (vm.currentSong.sections.indices.contains(vm.activeSectionIndex) ? vm.activeSectionIndex : -1))
+                let followingIndex = liveIndex + 1
+
+                HStack(spacing: 8) {
+                    ForEach(Array(vm.currentSong.sections.enumerated()), id: \.element.id) { index, section in
+                        let isCurrent = index == liveIndex
+                        let isNext = index == followingIndex
+                        Button(action: { vm.jumpToSection(index: section.id) }) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack(spacing: 7) {
+                                    Capsule()
+                                        .fill(isCurrent ? PulsoTheme.amber : section.color)
+                                        .frame(width: 3, height: 18)
+                                    Text(section.name.capitalized)
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundColor(PulsoTheme.textLight)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 0)
+                                }
+
+                                Text(isCurrent ? "SONANDO" : (isNext ? "SIGUIENTE" : sectionBarRange(section)))
+                                    .font(.system(size: 8, weight: .bold, design: .monospaced))
+                                    .tracking(0.35)
+                                    .foregroundColor(isCurrent ? PulsoTheme.amber : PulsoTheme.textDim)
                                     .lineLimit(1)
-                                Text("C.\(section.startBar)")
-                                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                                    .foregroundColor(active ? PulsoTheme.onAmber.opacity(0.75) : PulsoTheme.textDim)
+
+                                GeometryReader { geometry in
+                                    ZStack(alignment: .leading) {
+                                        Capsule().fill(PulsoTheme.trackFaint)
+                                        if isCurrent {
+                                            Capsule()
+                                                .fill(PulsoTheme.amber)
+                                                .frame(width: geometry.size.width * sectionProgress(section, at: vm.currentSeconds))
+                                        }
+                                    }
+                                }
+                                .frame(height: 2)
                             }
-                            .foregroundColor(active ? PulsoTheme.onAmber : PulsoTheme.textLight)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 7)
+                            .frame(width: 112, height: 68)
+                            .background(isCurrent ? Color(hex: 0x17342E) : PulsoTheme.panel)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10)
+                                    .stroke(isCurrent ? PulsoTheme.amber.opacity(0.42) : PulsoTheme.line, lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
                         }
-                        .padding(.horizontal, 10)
-                        .frame(minWidth: 102, minHeight: 62)
-                        .background(active ? PulsoTheme.amber : PulsoTheme.panel)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
         }
-        .frame(height: 64)
+        .frame(height: 70)
+    }
+
+    private var landscapeHeroBackground: some View {
+        GeometryReader { geometry in
+            ZStack {
+                PulsoTheme.panel
+                if let url = vm.coverURL(for: vm.currentSong) {
+                    AsyncImage(url: url) { phase in
+                        if case .success(let image) = phase {
+                            image
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                                .frame(width: geometry.size.width, height: geometry.size.height)
+                                .clipped()
+                                .blur(radius: 3)
+                                .overlay(Color(hex: 0x07100E, alpha: 0.58))
+                                .transition(.opacity)
+                        }
+                    }
+                    .id(url)
+                }
+                LinearGradient(
+                    stops: [
+                        .init(color: Color(hex: 0x0B1010, alpha: 0.48), location: 0),
+                        .init(color: Color(hex: 0x0B1010, alpha: 0.24), location: 0.5),
+                        .init(color: Color(hex: 0x0B1010, alpha: 0.72), location: 1)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            }
+        }
+        .clipped()
+    }
+
+    private func sectionBarRange(_ section: SectionItem) -> String {
+        "\(String(format: "%02d", section.startBar))-\(String(format: "%02d", section.startBar + section.lengthBars - 1))"
+    }
+
+    private func sectionProgress(_ section: SectionItem, at seconds: Double) -> CGFloat {
+        let signature = vm.currentSong.timeSignature.split(separator: "/")
+        let beatsPerBar = max(1, Int(signature.first ?? "4") ?? 4)
+        let beatUnit = max(1, Int(signature.last ?? "4") ?? 4)
+        let secondsPerBar = (60 / max(1, vm.currentSong.bpm)) * 4 / Double(beatUnit) * Double(beatsPerBar)
+        let start = Double(section.startBar - 1) * secondsPerBar
+        let end = Double(section.startBar - 1 + section.lengthBars) * secondsPerBar
+        guard end > start else { return 0 }
+        return CGFloat(max(0, min(1, (seconds - start) / (end - start))))
     }
 
     private var landscapeControls: some View {
