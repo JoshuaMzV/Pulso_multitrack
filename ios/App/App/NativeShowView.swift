@@ -148,7 +148,7 @@ struct PulsoRootView: View {
 final class NativeShowView: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor.dynamic(dark: 0x111111, light: 0xF5F3EB)
+        view.backgroundColor = UIColor.dynamic(dark: 0x0B1010, light: 0xF5F3EB)
 
         let hosting = UIHostingController(rootView: PulsoRootView())
         addChild(hosting)
@@ -163,7 +163,10 @@ final class NativeShowView: UIViewController {
         hosting.didMove(toParent: self)
     }
 
-    override var prefersStatusBarHidden: Bool { true }
+    override var prefersStatusBarHidden: Bool { false }
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        traitCollection.userInterfaceStyle == .dark ? .lightContent : .darkContent
+    }
 }
 
 // MARK: - Modal de Redundancia A/B + QR

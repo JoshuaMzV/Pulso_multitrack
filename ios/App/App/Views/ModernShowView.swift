@@ -55,7 +55,8 @@ struct ModernShowView: View {
                 .frame(maxHeight: .infinity)
         }
         .padding(.horizontal, size.width < 1000 ? 14 : 22)
-        .padding(.vertical, 12)
+        .padding(.top, 12)
+        .padding(.bottom, 16)
     }
 
     private var landscapeHero: some View {
@@ -64,7 +65,7 @@ struct ModernShowView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
                         Circle().fill(PulsoTheme.amber).frame(width: 6, height: 6)
-                        Text("EN VIVO · \(String(format: "%02d", vm.setlist.songs.isEmpty ? 0 : vm.setlist.currentIndex + 1)) / \(String(format: "%02d", vm.setlist.songs.count))")
+                        Text("EN VIVO · \(String(format: "%02d", vm.setlist.songs.isEmpty ? 0 : vm.setlist.currentIndex + 1)) DE \(String(format: "%02d", vm.setlist.songs.count))")
                             .font(.system(size: 10, weight: .bold))
                             .tracking(0.5)
                             .foregroundColor(PulsoTheme.amber)
@@ -81,20 +82,35 @@ struct ModernShowView: View {
                 }
                 Spacer(minLength: 6)
                 Button(action: { vm.showingTransposeDialog = true }) {
-                    VStack(spacing: 2) {
+                    HStack(spacing: 6) {
                         Text(vm.displayKey)
                             .font(.system(size: 17, weight: .bold, design: .monospaced))
-                        if vm.isTransposed {
-                            Text("\(vm.transposeSemitones > 0 ? "+" : "")\(vm.transposeSemitones)")
-                                .font(.system(size: 9, weight: .bold, design: .monospaced))
-                        }
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .bold))
                     }
                     .foregroundColor(PulsoTheme.amber)
-                    .frame(minWidth: 54, minHeight: 48)
-                    .background(PulsoTheme.raise)
-                    .clipShape(RoundedRectangle(cornerRadius: 11))
+                    .padding(.horizontal, 16)
+                    .frame(minWidth: 78, minHeight: 60)
+                    .background(Color(hex: 0x183A32))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14)
+                            .stroke(PulsoTheme.amber.opacity(0.14), lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
                 }
                 .accessibilityLabel("Tonalidad \(vm.displayKey), cambiar tono")
+                .overlay(alignment: .topTrailing) {
+                    if vm.isTransposed {
+                        Text("\(vm.transposeSemitones > 0 ? "+" : "")\(vm.transposeSemitones)")
+                            .font(.system(size: 9, weight: .heavy, design: .monospaced))
+                            .foregroundColor(PulsoTheme.onAmber)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 3)
+                            .background(PulsoTheme.amber)
+                            .clipShape(Capsule())
+                            .offset(x: 5, y: -5)
+                    }
+                }
             }
 
             Spacer(minLength: 8)
@@ -114,31 +130,38 @@ struct ModernShowView: View {
                         .font(.system(size: 12, weight: .medium, design: .monospaced))
                         .foregroundColor(PulsoTheme.textDim)
                 }
-                Spacer(minLength: 0)
-                VStack(alignment: .trailing, spacing: 3) {
+                Spacer(minLength: 4)
+                HStack(spacing: 14) {
                     Text(String(format: "%02d", barsRemaining))
                         .font(.system(size: 40, weight: .bold, design: .monospaced))
                         .foregroundColor(PulsoTheme.amber)
-                    Text("COMPASES")
-                        .font(.system(size: 9, weight: .bold))
-                        .tracking(0.6)
-                        .foregroundColor(PulsoTheme.textDim)
+                        .frame(minWidth: 62, alignment: .trailing)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("COMPASES")
+                            .font(.system(size: 9, weight: .bold))
+                            .tracking(0.6)
+                            .foregroundColor(PulsoTheme.textDim)
+                        HStack(spacing: 6) {
+                            Text("para \(nextSectionName)")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(PulsoTheme.textLight)
+                                .lineLimit(1)
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(PulsoTheme.amber)
+                        }
+                    }
+                    .frame(minWidth: 92, alignment: .leading)
                 }
-                .fixedSize()
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("SIGUE")
-                        .font(.system(size: 9, weight: .bold))
-                        .tracking(0.6)
-                        .foregroundColor(PulsoTheme.textDim)
-                    Text(nextSectionName)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(PulsoTheme.textLight)
-                        .lineLimit(1)
-                    Text("→")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundColor(PulsoTheme.amber)
-                }
-                .frame(minWidth: 64, alignment: .leading)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 74)
+                .background(PulsoTheme.raise.opacity(0.8))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14)
+                        .stroke(PulsoTheme.line2.opacity(0.7), lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 14))
             }
 
             Spacer(minLength: 8)
@@ -182,16 +205,16 @@ struct ModernShowView: View {
                                 .frame(width: 4, height: 22)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(section.name)
-                                    .font(.system(size: 12, weight: .bold))
+                                    .font(.system(size: 15, weight: .bold))
                                     .lineLimit(1)
                                 Text("C.\(section.startBar)")
-                                    .font(.system(size: 9, weight: .medium, design: .monospaced))
+                                    .font(.system(size: 10, weight: .medium, design: .monospaced))
                                     .foregroundColor(active ? PulsoTheme.onAmber.opacity(0.75) : PulsoTheme.textDim)
                             }
                             .foregroundColor(active ? PulsoTheme.onAmber : PulsoTheme.textLight)
                         }
                         .padding(.horizontal, 10)
-                        .frame(minWidth: 90, minHeight: 48)
+                        .frame(minWidth: 102, minHeight: 62)
                         .background(active ? PulsoTheme.amber : PulsoTheme.panel)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                     }
@@ -199,7 +222,7 @@ struct ModernShowView: View {
                 }
             }
         }
-        .frame(height: 50)
+        .frame(height: 64)
     }
 
     private var landscapeControls: some View {
